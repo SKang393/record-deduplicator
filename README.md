@@ -262,8 +262,9 @@ even when their filenames or contents are identical.
   All three dispositions keep the record. Reports of the same study that
   share only a title, accession or study identifier stay separate.
 
-The command accepts up to 128 named files. The combined limits are 16 MiB,
-100,000 occurrences and 250,000 tagged fields. Input errors and exceeded limits
+The command accepts up to 128 named files, each up to 16 MiB and 250,000 tagged
+fields. Together they may contain up to 48 MiB, 100,000 occurrences and
+750,000 tagged fields. Input errors and exceeded limits
 stop the run before it writes any report rows. An empty source counts as zero
 occurrences. If a named source contains a fragment, an unclosed record, or a
 malformed line, the command stops before creating a decision sheet. The error

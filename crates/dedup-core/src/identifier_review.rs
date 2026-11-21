@@ -54,6 +54,8 @@ pub enum InputError {
     RecordLimit,
     Header,
     FieldLimit,
+    ReviewByteLimit,
+    ReviewFieldLimit,
 }
 
 #[derive(Default)]

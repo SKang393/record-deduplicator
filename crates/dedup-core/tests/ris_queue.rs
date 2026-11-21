@@ -1,6 +1,7 @@
-use dedup_core::identifier_review::{InputError, Issue, MAX_INPUT_BYTES, MAX_RECORDS};
+use dedup_core::identifier_review::{InputError, Issue, MAX_RECORDS};
 use dedup_core::ris::{
-    Disposition::*, MAX_FIELDS, MAX_SOURCES, QueueError, review_sources, valid_source_label,
+    Disposition::*, MAX_REVIEW_BYTES, MAX_REVIEW_FIELDS, MAX_SOURCES, QueueError, review_sources,
+    valid_source_label,
 };
 
 #[test]
@@ -145,22 +146,18 @@ fn source_labels_are_unique_bounded_and_safe_in_review_references() {
 
 #[test]
 fn limits_apply_to_the_entire_queue_including_later_sources() {
-    let fields = "TI  - x\n".repeat(MAX_FIELDS - 2);
-    let records = "ER  -\n".repeat(MAX_RECORDS - 1);
-    let bytes = " ".repeat(MAX_INPUT_BYTES - 1);
-    for (first, last, extra, error) in [
-        (
-            fields.as_str(),
-            "TY  - JOUR\nER  -",
-            "Q1  -",
-            InputError::FieldLimit,
-        ),
-        (records.as_str(), "ER  -", "stray", InputError::RecordLimit),
-        (bytes.as_str(), " ", " ", InputError::ByteLimit),
+    // Each source fits individually. Only their combined size exhausts the budget.
+    let fields = "TI  - x\n".repeat(MAX_REVIEW_FIELDS / 4);
+    let records = "ER  -\n".repeat(MAX_RECORDS / 4);
+    let bytes = " ".repeat(MAX_REVIEW_BYTES / 4);
+    for (chunk, extra, error) in [
+        (fields.as_str(), "Q1  -", InputError::ReviewFieldLimit),
+        (records.as_str(), "stray", InputError::RecordLimit),
+        (bytes.as_str(), " ", InputError::ReviewByteLimit),
     ] {
-        let exact = [("a", first), ("b", last)];
-        assert!(review_sources(&exact).is_ok());
-        let over = [exact[0], exact[1], ("c", extra)];
+        let mut over = ["a", "b", "c", "d"].map(|label| (label, chunk)).to_vec();
+        assert!(review_sources(&over).is_ok());
+        over.push(("e", extra));
         assert_eq!(review_sources(&over).unwrap_err(), QueueError::Input(error));
     }
 }

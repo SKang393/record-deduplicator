@@ -7,10 +7,7 @@ use std::{
 
 use super::decisions::{Decision, ResumedSheet};
 use super::start::Inspection;
-use dedup_core::{
-    identifier_review as ids,
-    ris::{self, Disposition, QueueError, ReviewQueue},
-};
+use dedup_core::ris::{self, Disposition, QueueError, ReviewQueue};
 use sha2::{Digest, Sha256};
 
 const USAGE: &str = "Expected --ris-source <label> <file> for each source. See dedup --help.";
@@ -135,7 +132,7 @@ pub(super) fn run(args: &[OsString]) -> Result<(), String> {
 
 pub(super) fn run_action(action: Action<'_>, args: &[OsString]) -> Result<(), String> {
     let paths = named_paths(args)?;
-    let mut remaining = ids::MAX_INPUT_BYTES;
+    let mut remaining = ris::MAX_REVIEW_BYTES;
     let mut snapshots = Vec::with_capacity(paths.len());
     for (label, path) in paths {
         let text = super::read_input(path, true, remaining)

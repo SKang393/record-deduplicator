@@ -16,6 +16,9 @@ pub use queue::{
 pub use triage::{CitationValue, LocatorPairs, MAX_HINT_MEMBERS, MetadataHint, PublicationDetails};
 
 pub const MAX_FIELDS: usize = 250_000;
+/// Aggregate budgets for named exports. Each file still obeys its own limits.
+pub const MAX_REVIEW_BYTES: usize = 48 * 1024 * 1024;
+pub const MAX_REVIEW_FIELDS: usize = 750_000;
 
 #[derive(Default)]
 struct ParseCounts {
@@ -93,10 +96,14 @@ pub fn parse(input: &str) -> Result<Source<'_>, InputError> {
 }
 
 fn parse_source<'a>(input: &'a str, counts: &mut ParseCounts) -> Result<Source<'a>, InputError> {
-    if input.len() > MAX_INPUT_BYTES - counts.bytes {
+    if input.len() > MAX_INPUT_BYTES {
         return Err(InputError::ByteLimit);
     }
+    if input.len() > MAX_REVIEW_BYTES - counts.bytes {
+        return Err(InputError::ReviewByteLimit);
+    }
     counts.bytes += input.len();
+    let source_field_limit = counts.fields + MAX_FIELDS;
     let mut records = Vec::new();
     let mut current: Option<Occurrence<'_>> = None;
     let mut offset = 0;
@@ -147,8 +154,11 @@ fn parse_source<'a>(input: &'a str, counts: &mut ParseCounts) -> Result<Source<'
             match parsed {
                 Some((key, value)) => {
                     counts.fields += 1;
-                    if counts.fields > MAX_FIELDS {
+                    if counts.fields > source_field_limit {
                         return Err(InputError::FieldLimit);
+                    }
+                    if counts.fields > MAX_REVIEW_FIELDS {
+                        return Err(InputError::ReviewFieldLimit);
                     }
                     if (key == "TY" && value.trim().is_empty())
                         || (key == "ER" && !value.trim().is_empty())

@@ -123,13 +123,19 @@ fn read_input(
     } else {
         Box::new(File::open(path).map_err(|_| "Cannot open input file.")?)
     };
+    let limit = remaining_bytes.min(ids::MAX_INPUT_BYTES);
     let mut bytes = Vec::new();
     reader
-        .take(remaining_bytes as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "Cannot read input.")?;
-    if bytes.len() > remaining_bytes {
-        return Err(input_error(InputError::ByteLimit));
+    if bytes.len() > limit {
+        let error = if remaining_bytes < ids::MAX_INPUT_BYTES {
+            InputError::ReviewByteLimit
+        } else {
+            InputError::ByteLimit
+        };
+        return Err(input_error(error));
     }
     String::from_utf8(bytes).map_err(|_| {
         if native_ris {
@@ -156,6 +162,12 @@ fn input_error(error: InputError) -> &'static str {
         InputError::RecordLimit => "Input exceeds 100000 occurrences; no report produced.",
         InputError::Header => "Expected the UTF-8 header doi<TAB>pmid; no report produced.",
         InputError::FieldLimit => "Input exceeds 250000 RIS fields; no report produced.",
+        InputError::ReviewByteLimit => {
+            "Named RIS sources exceed 48 MiB combined; no report produced."
+        }
+        InputError::ReviewFieldLimit => {
+            "Named RIS sources exceed 750000 combined fields; no report produced."
+        }
     }
 }
 
