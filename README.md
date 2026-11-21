@@ -262,9 +262,25 @@ even when their filenames or contents are identical.
   All three dispositions keep the record. Reports of the same study that
   share only a title, accession or study identifier stay separate.
 
-The command accepts up to 128 named files, each up to 16 MiB and 250,000 tagged
-fields. Together they may contain up to 48 MiB, 100,000 occurrences and
-750,000 tagged fields. Input errors and exceeded limits
+If a single original RIS export exceeds 16 MiB or 250,000 tagged fields, start
+the guide with `dedup --large-originals start`. Select the intact file under
+one source label and include the other exports in the same review. The option
+lets one file use the remaining combined budget of 48 MiB and 750,000 tagged
+fields. The 100,000-occurrence limit still covers the whole review.
+
+Use the same option each time you reopen the sheet, inspect a pair, export
+decisions, or trace a result involving the large original. File hashes,
+one-based ordinals and byte spans refer to the original download. These commands
+reopen a saved sheet and trace one exported occurrence.
+
+```sh
+dedup --large-originals review-ids --resume-decisions choices.tsv --ris-source catalog catalog.ris --ris-source index index.ris
+dedup --large-originals trace reviewed/mapping.tsv catalog:1 originals
+```
+
+By default the command accepts up to 128 named files, each up to 16 MiB and
+250,000 tagged fields. Together they may contain up to 48 MiB, 100,000
+occurrences and 750,000 tagged fields. Input errors and exceeded limits
 stop the run before it writes any report rows. An empty source counts as zero
 occurrences. If a named source contains a fragment, an unclosed record, or a
 malformed line, the command stops before creating a decision sheet. The error
@@ -967,8 +983,9 @@ is not a backup or persistent project bundle.
 A missing end tag, unexpected untagged line, or fragment is reported and kept
 out of matching. The retained count includes those occurrences. Files are read
 without modification and rechecked against the captured bytes before review.
-Use `--ris -` for standard input. Non-UTF-8 input or a limit violation (16 MiB,
-100,000 occurrences, or 250,000 fields) produces no partial report.
+Use `--ris -` for standard input. The default limits are 16 MiB, 100,000
+occurrences and 250,000 fields. Non-UTF-8 input or a limit violation produces
+no partial report.
 
 ### Review a two-column TSV projection
 

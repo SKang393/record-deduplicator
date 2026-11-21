@@ -207,3 +207,24 @@ fn incomplete_or_contradictory_metadata_does_not_supply_a_key() {
     let queue = review_sources(&[("test", &input)]).unwrap();
     assert_eq!(queue.metadata_hints(), [MetadataHint::Inspect(vec![1, 10])]);
 }
+
+#[test]
+fn large_original_field_counts_still_accumulate_across_sources() {
+    use dedup_core::ris::{SourceLimits, review_sources_with_limits};
+    // A field-rich export under the byte limit crosses the ordinary per-file field limit.
+    let fields = "KW  - glaze\n".repeat(23);
+    let record = format!("TY  - JOUR\nTI  - Ceramic study\n{fields}ER  -\n");
+    let original = record.repeat(10_000);
+    let one = [("catalog", original.as_str())];
+    assert_eq!(
+        review_sources(&one).unwrap_err(),
+        QueueError::Input(InputError::FieldLimit)
+    );
+    let check = |inputs| review_sources_with_limits(inputs, SourceLimits::LargeOriginals);
+    assert_eq!(check(&one).unwrap().review.retained_records, 10_000);
+    let all = ["catalog", "index", "register"].map(|label| (label, original.as_str()));
+    assert_eq!(
+        check(&all).unwrap_err(),
+        QueueError::Input(InputError::ReviewFieldLimit)
+    );
+}

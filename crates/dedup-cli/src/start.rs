@@ -99,7 +99,7 @@ fn ask_source_path(input: &mut dyn BufRead) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-pub(super) fn run() -> Result<(), String> {
+pub(super) fn run(limits: ris::SourceLimits) -> Result<(), String> {
     let mut input = io::stdin().lock();
     eprintln!("Start a local RIS review. Type :cancel at any prompt to stop.");
     let Some(sheet) = ask_path(
@@ -230,6 +230,7 @@ pub(super) fn run() -> Result<(), String> {
         return sources::run_action(
             Action::Pending(sheet.as_ref(), PendingMode::CreateAndReview(&mut input)),
             &args,
+            limits,
         );
     }
     if !answer.eq_ignore_ascii_case("yes") {
@@ -241,6 +242,7 @@ pub(super) fn run() -> Result<(), String> {
         return sources::run_action(
             Action::Pending(sheet.as_ref(), PendingMode::Reopen(&mut input)),
             &args,
+            limits,
         );
     }
     sources::run_action(
@@ -250,6 +252,7 @@ pub(super) fn run() -> Result<(), String> {
             guided: true,
         },
         &args,
+        limits,
     )?;
     eprintln!(
         "Open {sheet} in a plain-text editor or follow the LibreOffice Calc steps in the README. Each label:number refers to a numbered record in that export. Leave uncertain decisions pending."

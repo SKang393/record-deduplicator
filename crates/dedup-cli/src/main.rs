@@ -21,7 +21,7 @@ use dedup_core::ris;
 
 fn help() {
     println!(
-        "record-deduplicator {}\n\nUsage: dedup start    (create or reopen a review sheet and export reviewed RIS)\n       dedup verify-export <mapping.tsv> <reviewed.ris> [<reconciliation.tsv>]\n       dedup trace [--show-keep-reason] <mapping.tsv> <label:n> <originals-directory> [<originals-directory> ...]\n       dedup --help | --version\n       dedup review-ids <input.tsv | ->\n       dedup review-ids --ris <input.ris | ->\n       dedup review-ids [--init-decisions <new.tsv> | --init-metadata-decisions <new.tsv> | --resume-decisions <saved.tsv> | --pending-decisions <saved.tsv> [--earlier-sheet <prior.tsv>] | --inspect-pair <saved.tsv> <label:n> <label:n> | --export-reviewed <saved.tsv> <new-dir> [--asreview-ris]] --ris-source <label> <file> [--ris-source <label> <file> ...]\n       dedup review-ids --check-coverage <snapshot> [--expected-total <count>] [--batch-range <label> <first-last>]... [--ris-source <label> <file>]...\nSupply a total or batch ranges for one snapshot. Coverage exits 0 when counts and ranges match and batch fingerprints are distinct. Exit 2 with a report means discrepancies. Exit 2 without a report means the check failed.\n\nGroup rows by a shared full DOI or PMID for review. Named RIS queues also show metadata hints and inspection-only pairs. A complementary_id_locator pair has matching citation details, with a DOI in one source and a PMID in the other. The lead adds no removal decision.\nInput: UTF-8, header doi<TAB>pmid, one occurrence per data line. With --ris, review TY/ER records and report original byte spans.\nQueue output: TSV on standard output; occurrence numbers start at 1. Use --pending-decisions to view unresolved groups with their direct kept members. Add --earlier-sheet to list historical choices for still-pending occurrences after a search update. Use --inspect-pair for a plain-text view of two RIS records and their current decisions.\nFor metadata verification, create a sheet with --init-metadata-decisions. Mark the target keep and enter verified-duplicate-of=<label:row><TAB><rationale> on the copy after comparing the source reports.\nTo record why an editable occurrence stays separate, use keep-with-reason<TAB><rationale>. The sheet and mapping.tsv store this optional reason in plain text. The reviewed RIS and ordinary trace omit it. Use trace --show-keep-reason to read it.\nReviewed export: apply the verified sheet decisions and write reviewed.ris, mapping.tsv and per-source reconciliation.tsv in a new directory. Add --asreview-ris for a separate title/abstract-compatible RIS and its checksum receipt.",
+        "record-deduplicator {}\n\nUsage: dedup start    (create or reopen a review sheet and export reviewed RIS)\n       dedup verify-export <mapping.tsv> <reviewed.ris> [<reconciliation.tsv>]\n       dedup trace [--show-keep-reason] <mapping.tsv> <label:n> <originals-directory> [<originals-directory> ...]\n       dedup --help | --version\n       dedup review-ids <input.tsv | ->\n       dedup review-ids --ris <input.ris | ->\n       dedup review-ids [--init-decisions <new.tsv> | --init-metadata-decisions <new.tsv> | --resume-decisions <saved.tsv> | --pending-decisions <saved.tsv> [--earlier-sheet <prior.tsv>] | --inspect-pair <saved.tsv> <label:n> <label:n> | --export-reviewed <saved.tsv> <new-dir> [--asreview-ris]] --ris-source <label> <file> [--ris-source <label> <file> ...]\n       dedup review-ids --check-coverage <snapshot> [--expected-total <count>] [--batch-range <label> <first-last>]... [--ris-source <label> <file>]...\nFor an original RIS file over 16 MiB or 250000 fields, put --large-originals before start, review-ids or trace. The whole review is still limited to 48 MiB, 750000 fields and 100000 occurrences.\nSupply a total or batch ranges for one snapshot. Coverage exits 0 when counts and ranges match and batch fingerprints are distinct. Exit 2 with a report means discrepancies. Exit 2 without a report means the check failed.\n\nGroup rows by a shared full DOI or PMID for review. Named RIS queues also show metadata hints and inspection-only pairs. A complementary_id_locator pair has matching citation details, with a DOI in one source and a PMID in the other. The lead adds no removal decision.\nInput: UTF-8, header doi<TAB>pmid, one occurrence per data line. With --ris, review TY/ER records and report original byte spans.\nQueue output: TSV on standard output; occurrence numbers start at 1. Use --pending-decisions to view unresolved groups with their direct kept members. Add --earlier-sheet to list historical choices for still-pending occurrences after a search update. Use --inspect-pair for a plain-text view of two RIS records and their current decisions.\nFor metadata verification, create a sheet with --init-metadata-decisions. Mark the target keep and enter verified-duplicate-of=<label:row><TAB><rationale> on the copy after comparing the source reports.\nTo record why an editable occurrence stays separate, use keep-with-reason<TAB><rationale>. The sheet and mapping.tsv store this optional reason in plain text. The reviewed RIS and ordinary trace omit it. Use trace --show-keep-reason to read it.\nReviewed export: apply the verified sheet decisions and write reviewed.ris, mapping.tsv and per-source reconciliation.tsv in a new directory. Add --asreview-ris for a separate title/abstract-compatible RIS and its checksum receipt.",
         dedup_core::VERSION
     );
 }
@@ -114,7 +114,7 @@ fn open_ris(path: &OsStr) -> Result<File, &'static str> {
 fn read_input(
     path: &OsStr,
     native_ris: bool,
-    remaining_bytes: usize,
+    (limit, overflow): (usize, InputError),
 ) -> Result<String, &'static str> {
     let reader: Box<dyn Read> = if path == "-" {
         Box::new(io::stdin().lock())
@@ -123,19 +123,17 @@ fn read_input(
     } else {
         Box::new(File::open(path).map_err(|_| "Cannot open input file.")?)
     };
-    let limit = remaining_bytes.min(ids::MAX_INPUT_BYTES);
     let mut bytes = Vec::new();
     reader
         .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "Cannot read input.")?;
     if bytes.len() > limit {
-        let error = if remaining_bytes < ids::MAX_INPUT_BYTES {
-            InputError::ReviewByteLimit
+        return Err(if native_ris && overflow == InputError::ByteLimit {
+            "RIS input exceeds 16 MiB. To review this original within the combined limits, put --large-originals before the command."
         } else {
-            InputError::ByteLimit
-        };
-        return Err(input_error(error));
+            input_error(overflow)
+        });
     }
     String::from_utf8(bytes).map_err(|_| {
         if native_ris {
@@ -161,7 +159,9 @@ fn input_error(error: InputError) -> &'static str {
         InputError::ByteLimit => "Input exceeds the 16 MiB limit; no report produced.",
         InputError::RecordLimit => "Input exceeds 100000 occurrences; no report produced.",
         InputError::Header => "Expected the UTF-8 header doi<TAB>pmid; no report produced.",
-        InputError::FieldLimit => "Input exceeds 250000 RIS fields; no report produced.",
+        InputError::FieldLimit => {
+            "Input exceeds 250000 RIS fields. To review this original within the combined limits, put --large-originals before the command."
+        }
         InputError::ReviewByteLimit => {
             "Named RIS sources exceed 48 MiB combined; no report produced."
         }
@@ -206,12 +206,17 @@ fn render_occurrence(
     writeln!(out)
 }
 
-fn run(path: &OsStr, native_ris: bool) -> Result<(), &'static str> {
-    let input = read_input(path, native_ris, ids::MAX_INPUT_BYTES)?;
+fn run(path: &OsStr, native_ris: bool, limits: ris::SourceLimits) -> Result<(), &'static str> {
+    let budget = if native_ris {
+        limits.byte_budget(0)
+    } else {
+        (ids::MAX_INPUT_BYTES, InputError::ByteLimit)
+    };
+    let input = read_input(path, native_ris, budget)?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     let write_error = |_: io::Error| "Cannot write report.";
     if native_ris {
-        let source = ris::parse(&input).map_err(input_error)?;
+        let source = limits.parse(&input).map_err(input_error)?;
         if path != "-" {
             recheck(path, input.as_bytes())?;
         }
@@ -228,6 +233,15 @@ fn run(path: &OsStr, native_ris: bool) -> Result<(), &'static str> {
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let (limits, args) = match args.as_slice() {
+        [flag, command, ..]
+            if flag == "--large-originals"
+                && matches!(command.to_str(), Some("start" | "review-ids" | "trace")) =>
+        {
+            (ris::SourceLimits::LargeOriginals, &args[1..])
+        }
+        other => (ris::SourceLimits::Standard, other),
+    };
     if args.is_empty() || (args.len() == 1 && (args[0] == "--help" || args[0] == "-h")) {
         help();
         return ExitCode::SUCCESS;
@@ -238,7 +252,7 @@ fn main() -> ExitCode {
     }
     let native_ris = args.len() == 3 && args[0] == "review-ids" && args[1] == "--ris";
     let result = if args.len() == 1 && args[0] == "start" {
-        start::run()
+        start::run(limits)
     } else if matches!(args.len(), 3 | 4) && args[0] == "verify-export" {
         mapping::verify_output(
             args[1].as_ref(),
@@ -252,7 +266,7 @@ fn main() -> ExitCode {
         };
         match paths {
             [mapping, key, directories @ ..] if !directories.is_empty() => {
-                trace::run(mapping.as_ref(), key, directories, show_keep_reason)
+                trace::run(mapping.as_ref(), key, directories, show_keep_reason, limits)
             }
             _ => Err(
                 "Expected a mapping, occurrence key and originals directory. See dedup --help."
@@ -275,9 +289,11 @@ fn main() -> ExitCode {
             )
         )
     {
-        sources::run(&args[1..])
-    } else if native_ris || (args.len() == 2 && args[0] == "review-ids") {
-        run(&args[if native_ris { 2 } else { 1 }], native_ris).map_err(String::from)
+        sources::run(&args[1..], limits)
+    } else if native_ris
+        || (limits == ris::SourceLimits::Standard && args.len() == 2 && args[0] == "review-ids")
+    {
+        run(&args[if native_ris { 2 } else { 1 }], native_ris, limits).map_err(String::from)
     } else {
         Err("Unsupported arguments. See dedup --help.".into())
     };

@@ -78,7 +78,7 @@ pub(super) enum Action<'a> {
     },
 }
 
-pub(super) fn run(args: &[OsString]) -> Result<(), String> {
+pub(super) fn run(args: &[OsString], limits: ris::SourceLimits) -> Result<(), String> {
     let (action, args) = match args {
         [flag, rest @ ..] if flag == "--check-coverage" => {
             let (plan, sources) = super::coverage::Plan::parse(rest)?;
@@ -127,24 +127,28 @@ pub(super) fn run(args: &[OsString]) -> Result<(), String> {
         }
         _ => (Action::Review, args),
     };
-    run_action(action, args)
+    run_action(action, args, limits)
 }
 
-pub(super) fn run_action(action: Action<'_>, args: &[OsString]) -> Result<(), String> {
+pub(super) fn run_action(
+    action: Action<'_>,
+    args: &[OsString],
+    limits: ris::SourceLimits,
+) -> Result<(), String> {
     let paths = named_paths(args)?;
-    let mut remaining = ris::MAX_REVIEW_BYTES;
+    let mut used = 0;
     let mut snapshots = Vec::with_capacity(paths.len());
     for (label, path) in paths {
-        let text = super::read_input(path, true, remaining)
+        let text = super::read_input(path, true, limits.byte_budget(used))
             .map_err(|error| format!("{label}: {error}"))?;
-        remaining -= text.len();
+        used += text.len();
         snapshots.push((label, path, text));
     }
     let inputs: Vec<_> = snapshots
         .iter()
         .map(|(label, _, text)| (*label, text.as_str()))
         .collect();
-    let queue = ris::review_sources(&inputs).map_err(queue_error)?;
+    let queue = ris::review_sources_with_limits(&inputs, limits).map_err(queue_error)?;
     // Validate every captured file before emitting any part of the review.
     let recheck_sources = || {
         snapshots.iter().try_for_each(|(label, path, text)| {
@@ -242,7 +246,8 @@ pub(super) fn run_action(action: Action<'_>, args: &[OsString]) -> Result<(), St
             if inputs.is_empty() {
                 return Err("Cannot locate any earlier named inputs. Check the earlier sheet and select its original downloads along with the update.".into());
             }
-            let earlier_queue = ris::review_sources(&inputs).map_err(queue_error)?;
+            let earlier_queue =
+                ris::review_sources_with_limits(&inputs, limits).map_err(queue_error)?;
             let earlier_sheet =
                 super::decisions::parse_sheet(&earlier_text, &earlier_queue, &identities)
                     .map_err(|e| format!("Earlier sheet: {e}"))?;

@@ -11,14 +11,37 @@ mod queue;
 mod triage;
 pub use queue::{
     Disposition, MAX_SOURCES, NamedSource, QueueEntry, QueueError, ReviewQueue, review_sources,
-    valid_source_label,
+    review_sources_with_limits, valid_source_label,
 };
 pub use triage::{CitationValue, LocatorPairs, MAX_HINT_MEMBERS, MetadataHint, PublicationDetails};
 
 pub const MAX_FIELDS: usize = 250_000;
-/// Aggregate budgets for named exports. Each file still obeys its own limits.
+/// Aggregate budgets for RIS review, including reviews with large original files.
 pub const MAX_REVIEW_BYTES: usize = 48 * 1024 * 1024;
 pub const MAX_REVIEW_FIELDS: usize = 750_000;
+
+/// How much of the fixed review budget one original RIS file may consume.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SourceLimits {
+    Standard,
+    LargeOriginals,
+}
+
+impl SourceLimits {
+    /// Maximum bytes available to the next file and the diagnostic for exceeding it.
+    pub fn byte_budget(self, used: usize) -> (usize, InputError) {
+        let remaining = MAX_REVIEW_BYTES.saturating_sub(used);
+        if self == Self::Standard && MAX_INPUT_BYTES <= remaining {
+            (MAX_INPUT_BYTES, InputError::ByteLimit)
+        } else {
+            (remaining, InputError::ReviewByteLimit)
+        }
+    }
+
+    pub fn parse(self, input: &str) -> Result<Source<'_>, InputError> {
+        parse_source(input, &mut ParseCounts::default(), self)
+    }
+}
 
 #[derive(Default)]
 struct ParseCounts {
@@ -92,15 +115,17 @@ fn embedded_header_byte(line: &str, start: usize) -> Option<usize> {
 /// A nonblank fragment outside TY/ER gets an ordinal instead of disappearing.
 /// A new TY ends an unterminated occurrence; its fields never leak into the next.
 pub fn parse(input: &str) -> Result<Source<'_>, InputError> {
-    parse_source(input, &mut ParseCounts::default())
+    SourceLimits::Standard.parse(input)
 }
 
-fn parse_source<'a>(input: &'a str, counts: &mut ParseCounts) -> Result<Source<'a>, InputError> {
-    if input.len() > MAX_INPUT_BYTES {
-        return Err(InputError::ByteLimit);
-    }
-    if input.len() > MAX_REVIEW_BYTES - counts.bytes {
-        return Err(InputError::ReviewByteLimit);
+fn parse_source<'a>(
+    input: &'a str,
+    counts: &mut ParseCounts,
+    limits: SourceLimits,
+) -> Result<Source<'a>, InputError> {
+    let (remaining, error) = limits.byte_budget(counts.bytes);
+    if input.len() > remaining {
+        return Err(error);
     }
     counts.bytes += input.len();
     let source_field_limit = counts.fields + MAX_FIELDS;
@@ -154,7 +179,7 @@ fn parse_source<'a>(input: &'a str, counts: &mut ParseCounts) -> Result<Source<'
             match parsed {
                 Some((key, value)) => {
                     counts.fields += 1;
-                    if counts.fields > source_field_limit {
+                    if limits == SourceLimits::Standard && counts.fields > source_field_limit {
                         return Err(InputError::FieldLimit);
                     }
                     if counts.fields > MAX_REVIEW_FIELDS {

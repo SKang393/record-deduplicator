@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use dedup_core::{identifier_review::MAX_INPUT_BYTES, ris};
+use dedup_core::ris;
 use sha2::{Digest, Sha256};
 
 use super::{decisions::valid_rationale, mapping::INVALID};
@@ -68,7 +68,7 @@ struct Location<'a> {
 }
 
 impl<'a> Location<'a> {
-    fn lookup(mapping: &'a str, key: &'a str) -> Result<Self, String> {
+    fn lookup(mapping: &'a str, key: &'a str, limits: ris::SourceLimits) -> Result<Self, String> {
         let syntax = "Expected an occurrence key from mapping.tsv, for example catalog:2.";
         let (label, number) = key.split_once(':').ok_or(syntax)?;
         let ordinal = number.parse::<usize>().map_err(|_| syntax)?;
@@ -88,8 +88,15 @@ impl<'a> Location<'a> {
             .strip_prefix("bytes=")
             .and_then(|s| s.split_once(';'))
             .and_then(|(n, _)| n.parse().ok())
-            .filter(|&n| n <= MAX_INPUT_BYTES)
             .ok_or(INVALID)?;
+        let (max_bytes, error) = limits.byte_budget(0);
+        if file_size > max_bytes {
+            return Err(if limits == ris::SourceLimits::Standard {
+                "Original exceeds 16 MiB. Use --large-originals before trace.".into()
+            } else {
+                super::input_error(error).into()
+            });
+        }
         let (_, digest) = identity.rsplit_once(";sha256=").ok_or(INVALID)?;
         if format != "ris" || digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(INVALID.into());
@@ -131,7 +138,11 @@ impl<'a> Location<'a> {
     }
 }
 
-fn resolve(folder: &Path, locations: &mut [Location<'_>]) -> Result<(), String> {
+fn resolve(
+    folder: &Path,
+    locations: &mut [Location<'_>],
+    limits: ris::SourceLimits,
+) -> Result<(), String> {
     let io_error = |_: io::Error| "Cannot inspect files in the originals directory.";
     for item in fs::read_dir(folder).map_err(io_error)? {
         let item = item.map_err(io_error)?;
@@ -154,7 +165,7 @@ fn resolve(folder: &Path, locations: &mut [Location<'_>]) -> Result<(), String> 
             continue;
         }
         let text = std::str::from_utf8(&bytes).map_err(|_| INVALID)?;
-        let source = ris::parse(text).map_err(super::input_error)?;
+        let source = limits.parse(text).map_err(super::input_error)?;
         for loc in locations.iter_mut().filter(|loc| loc.digest == digest) {
             loc.verify(&source)?;
             loc.files.push(path.clone());
@@ -168,9 +179,14 @@ pub(super) fn run(
     key: &OsStr,
     originals: &[OsString],
     show_keep_reason: bool,
+    limits: ris::SourceLimits,
 ) -> Result<(), String> {
     let text = super::mapping::read(mapping)?;
-    let selected = Location::lookup(&text, key.to_str().ok_or("Expected a label and ordinal.")?)?;
+    let selected = Location::lookup(
+        &text,
+        key.to_str().ok_or("Expected a label and ordinal.")?,
+        limits,
+    )?;
     let keep_reason = if show_keep_reason {
         if selected.decision != "keep" {
             return Err("Select an explicitly kept occurrence to show its keep reason.".into());
@@ -194,7 +210,7 @@ pub(super) fn run(
         .strip_prefix("duplicate-of=")
         .or_else(|| decision.strip_prefix("verified-duplicate-of="))
     {
-        let keeper = Location::lookup(&text, key)?;
+        let keeper = Location::lookup(&text, key, limits)?;
         if keeper.decision != "keep" || keeper.output != locations[0].output {
             return Err("Removed occurrence and keeper disagree in mapping.tsv.".into());
         }
@@ -204,7 +220,7 @@ pub(super) fn run(
     }
 
     for folder in originals {
-        resolve(folder.as_ref(), &mut locations)?;
+        resolve(folder.as_ref(), &mut locations, limits)?;
     }
     for loc in &mut locations {
         if loc.files.is_empty() {

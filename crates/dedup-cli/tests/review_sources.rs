@@ -1820,3 +1820,62 @@ fn guided_find_requires_venue_and_title_on_the_same_occurrence() {
         ]
     );
 }
+
+#[test]
+fn large_original_can_be_reopened_exported_and_traced_under_its_original_key() {
+    let inputs = Inputs::new("large-original");
+    let abstract_text =
+        "The fictional workshop measured reflected light from each tile. ".repeat(20);
+    let record = format!("TY  - JOUR\nAB  - {abstract_text}\nER  -\n");
+    let count = dedup_core::identifier_review::MAX_INPUT_BYTES / record.len() + 1;
+    let mut original = record.repeat(count);
+    let offset = original.len();
+    let matched = "TY  - JOUR\nDO  - 10.0000/tile\nER  -\n";
+    original.push_str(matched);
+    inputs.write("originals/catalog.ris", original.as_bytes());
+    inputs.write("originals/index.ris", matched.as_bytes());
+    let sources = [
+        "--ris-source",
+        "catalog",
+        "originals/catalog.ris",
+        "--ris-source",
+        "index",
+        "originals/index.ris",
+    ];
+    let init = [&["--init-decisions", "choices.tsv"][..], &sources].concat();
+    assert_failed_before_report(inputs.run(&init));
+    assert!(!inputs.0.join("choices.tsv").exists());
+
+    let large = |command: &str, args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_dedup"))
+            .current_dir(&inputs.0)
+            .args(["--large-originals", command])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let key = format!("catalog:{}", count + 1);
+    let group = format!("candidate\tdoi\t{key},index:1\tother_id_incomplete");
+    assert!(large("review-ids", &init).lines().any(|line| line == group));
+    let resumed = large(
+        "review-ids",
+        &[&["--resume-decisions", "choices.tsv"][..], &sources].concat(),
+    );
+    assert!(resumed.contains(&format!("decision\thuman\t{key}\tpending")));
+    large(
+        "review-ids",
+        &[&["--export-reviewed", "choices.tsv", "out"][..], &sources].concat(),
+    );
+    let trace = large("trace", &["out/mapping.tsv", &key, "originals"]);
+    assert!(trace.contains(&format!(
+        "{key}\tpending\t{}\tbytes={offset}..{}\t",
+        count + 1,
+        original.len()
+    )));
+}

@@ -1,6 +1,6 @@
 //! Named RIS sources retain independent byte spans and one-based ordinals.
 
-use super::{ParseCounts, Source, parse_source};
+use super::{ParseCounts, Source, SourceLimits, parse_source};
 use crate::identifier_review::{InputError, Review, review_rows};
 
 pub const MAX_SOURCES: usize = 128;
@@ -57,6 +57,14 @@ pub struct ReviewQueue<'a> {
 /// Parse each input independently under shared limits and group identifiers
 /// across all occurrences. Equal bytes under distinct labels remain separate.
 pub fn review_sources<'a>(inputs: &[(&'a str, &'a str)]) -> Result<ReviewQueue<'a>, QueueError> {
+    review_sources_with_limits(inputs, SourceLimits::Standard)
+}
+
+/// Apply the same per-file policy throughout a named review.
+pub fn review_sources_with_limits<'a>(
+    inputs: &[(&'a str, &'a str)],
+    limits: SourceLimits,
+) -> Result<ReviewQueue<'a>, QueueError> {
     if !(1..=MAX_SOURCES).contains(&inputs.len()) {
         return Err(QueueError::SourceCount);
     }
@@ -75,7 +83,7 @@ pub fn review_sources<'a>(inputs: &[(&'a str, &'a str)]) -> Result<ReviewQueue<'
     let mut rows = Vec::new();
     let mut issues = Vec::new();
     for (label, input) in ordered {
-        let source = parse_source(input, &mut counts).map_err(QueueError::Input)?;
+        let source = parse_source(input, &mut counts, limits).map_err(QueueError::Input)?;
         source.append_rows(&mut rows, &mut issues);
         for (index, occurrence) in source.occurrences.iter().enumerate() {
             let row = &rows[entries.len()];
