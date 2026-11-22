@@ -430,7 +430,8 @@ pub(super) fn run_action(
                             let pairs = queue.locator_pairs();
                             let count = pairs.title_variants.len()
                                 + pairs.complementary_ids.len()
-                                + pairs.author_initials.len();
+                                + pairs.author_initials.len()
+                                + pairs.translated_titles.len();
                             eprintln!(
                                 "Inspection-only pairs: {count}. Use :inspect with the two keys from a row. These pairs add no decision rows. Both records stay in the export unless a saved decision removes one. The guide keeps no history of viewed pairs."
                             );
@@ -541,6 +542,11 @@ fn write_inspection_leads(
             "inspect_only",
         ),
         (
+            "translated_title_locator",
+            pairs.translated_titles,
+            "inspect_only;matching=TT_to_TI_or_T1,ordered_authors,year,type,publication_location,abstract_wording",
+        ),
+        (
             "author_initials_locator",
             pairs.author_initials,
             "inspect_only;matching=title,ordered_authors_with_initials,year,type,publication_location,abstract_wording",
@@ -603,6 +609,12 @@ fn render_queue(
         }
     }
     let pairs = queue.locator_pairs();
+    if guided && !pairs.translated_titles.is_empty() {
+        eprintln!(
+            "Found {} translated-title comparisons. Type :leads in the reopened guide, then :inspect KEY,KEY to compare TT with the primary titles.",
+            pairs.translated_titles.len()
+        );
+    }
     if guided && !pairs.author_initials.is_empty() {
         eprintln!(
             "Found {} author-initial comparisons with matching titles, publication locations and abstract wording. Type :leads when reviewing the sheet to see their keys.",

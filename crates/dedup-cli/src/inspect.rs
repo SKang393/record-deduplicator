@@ -286,6 +286,9 @@ pub(super) fn pair(
         };
         writeln!(out, "  {line}").map_err(write_error)?;
     }
+    if first.1.translated_title_corresponds(second.1) {
+        writeln!(out, "  An explicit translated title (TT) matches the other record's primary title (TI/T1). Compare the two original citations below.").map_err(write_error)?;
+    }
     if first.1.authors_match_by_initials(second.1) {
         writeln!(out, "  Author comparison: the first author differs in initial form. The family names and given names or initials correspond in the listed order.").map_err(write_error)?;
     }
@@ -304,6 +307,17 @@ pub(super) fn pair(
             Identifier::Pmid => "PMID",
         };
         writeln!(out, "Conflicting supported {kind} values prevent combining these two occurrences in a reviewed export.").map_err(write_error)?;
+    } else if let Some(reason) = first
+        .1
+        .doi_removal_evidence(first.2)
+        .conflict_with(&second.1.doi_removal_evidence(second.2))
+    {
+        writeln!(
+            out,
+            "A removal on the shared DOI alone is blocked. {}. Both originals are shown below.",
+            reason.description()
+        )
+        .map_err(write_error)?;
     }
     for (index, rec, source) in [first, second] {
         let raw = &source[rec.bytes.clone()];

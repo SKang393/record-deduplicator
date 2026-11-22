@@ -56,7 +56,8 @@ pub(super) fn prepare(
     if current.sources.len() == earlier.sources.len() {
         return Err("An updated search needs at least one additional named export.".into());
     }
-    reviewed::check_duplicate_sets(earlier, &saved.decisions)?;
+    reviewed::check_identifier_sets(earlier, &saved.decisions)?;
+    let conflicts = reviewed::doi_removal_conflicts(earlier, &saved.decisions);
     let hints = saved
         .metadata_hints
         .as_ref()
@@ -85,6 +86,8 @@ pub(super) fn prepare(
         let action = decision.label(earlier);
         let status = if sizes[positions[i]] == [0; 3] {
             "outside-sheet"
+        } else if let Some(reason) = conflicts.get(&i) {
+            reason.pending_status()
         } else if !unchanged(i) || decision.target().is_some_and(|target| !unchanged(target)) {
             "pending-group-changed"
         } else {

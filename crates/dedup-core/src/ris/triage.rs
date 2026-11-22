@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use super::{Field, Occurrence, ReviewQueue};
 use crate::normalize::pagination::{Pagination, parse_pagination};
 
+mod removal;
+pub use removal::{DoiRemovalConflict, DoiRemovalEvidence};
 mod initials;
 mod variants;
 pub use variants::LocatorPairs;

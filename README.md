@@ -262,6 +262,15 @@ even when their filenames or contents are identical.
   surnames when both names use comma form. Use `--inspect-pair` to see the
   evidence. The `inspect_only` row adds no editable decision and removes
   zero records. Either occurrence can have a sheet row through other evidence.
+- A `translated_title_locator` row links two different primary titles when an
+  export explicitly gives the other title in `TT`. In the guide, type `:leads`,
+  then `:inspect KEY,KEY`. Both citations must occupy the same final publication
+  location, year and record type, with matching ordered authors and full abstract
+  wording (at least eight whitespace-separated words). A third record at that
+  location, a shared identifier candidate or conflicting or unsupported DOI/PMID
+  evidence withholds this lead. Database accession numbers are not match keys.
+  The comparison adds no editable decision row. A separately issued translation
+  can share wording with the earlier report.
 - An `author_initials_locator` row points to two records from different exports
   whose first author is written differently, for example `Veil, Iona May`
   and `Veil, I. M.`. The full author lists must correspond in order. The
@@ -529,6 +538,25 @@ target must belong to one metadata hint of at most 16 records and agree on
 title, authors, year, RIS type, journal, volume and final page range or
 article number (`SP`/`EP`). Work type (`M3`) and issue (`IS`) must also
 agree when supplied. Conflicting supported DOIs or PMIDs block the set.
+A shared DOI can belong to separate reports. When the pair lacks a corroborating
+PMID, inspect both original records before marking a copy. The export blocks
+a DOI removal in either direction when the title and `M3` identify a protocol
+on one side and the other identifies an article without protocol wording in
+its primary or translated title. A matching explicit translation, or the same
+journal, year, volume, issue, numeric page range and matching substantive
+abstract, can support the existing reviewer choice despite those catalogue
+labels. The export also blocks disjoint numeric page ranges in the same
+journal, year, numbered volume and issue when both abstracts
+supply at least eight words and their wording differs within their common
+length. A missing PMID, different titles, or an online-first date alone does
+not block a removal. Conflicting supported identifiers still block the set.
+
+Use `:inspect source:1,other:2` with the keys from your review to see the
+original spans and evidence. Set the proposed copy to `pending` or `keep` to
+retain it. Updating an older sheet returns these removal choices to pending
+in the new sheet. The `carry-forward.tsv` row records the original copy,
+target and reason (`pending-protocol-article` or `pending-disjoint-pages`).
+
 Before writing a verified metadata removal, the guide flags explicit first
 and second edition numbers in the RIS `ET` fields. For example, “1st field ed.”
 and “Second field edition, revised” prompt a comparison. The labels must

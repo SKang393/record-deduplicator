@@ -13,7 +13,10 @@ pub use queue::{
     Disposition, MAX_SOURCES, NamedSource, QueueEntry, QueueError, ReviewQueue, review_sources,
     review_sources_with_limits, valid_source_label,
 };
-pub use triage::{CitationValue, LocatorPairs, MAX_HINT_MEMBERS, MetadataHint, PublicationDetails};
+pub use triage::{
+    CitationValue, DoiRemovalConflict, DoiRemovalEvidence, LocatorPairs, MAX_HINT_MEMBERS,
+    MetadataHint, PublicationDetails,
+};
 
 pub const MAX_FIELDS: usize = 250_000;
 /// Aggregate budgets for RIS review, including reviews with large original files.

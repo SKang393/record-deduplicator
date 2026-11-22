@@ -9,7 +9,7 @@ use std::{
 
 use dedup_core::{
     identifier_review::Identifier,
-    ris::{Disposition, Occurrence, ReportIdentifiers, ReviewQueue},
+    ris::{Disposition, DoiRemovalConflict, Occurrence, ReportIdentifiers, ReviewQueue},
 };
 use sha2::{Digest, Sha256};
 
@@ -114,7 +114,64 @@ pub(super) fn escape_field(table: &mut String, value: &str) {
     }
 }
 
+// Build evidence once per selected occurrence, even when many copies name one keeper.
+pub(super) fn doi_removal_conflicts(
+    queue: &ReviewQueue<'_>,
+    decisions: &[Decision],
+) -> BTreeMap<usize, DoiRemovalConflict> {
+    let mut keepers = BTreeMap::new();
+    for decision in decisions {
+        if let Decision::DuplicateOf(target) = decision {
+            keepers.insert(*target, None);
+        }
+    }
+    let mut conflicts = BTreeMap::new();
+    if keepers.is_empty() {
+        return conflicts;
+    }
+    let records = queue.sources.iter().flat_map(|s| {
+        s.source
+            .occurrences
+            .iter()
+            .map(|record| (record, s.source.original))
+    });
+    for (i, (rec, original)) in records.clone().enumerate() {
+        if let Some(slot) = keepers.get_mut(&i) {
+            *slot = Some(rec.doi_removal_evidence(original));
+        }
+    }
+    for (i, ((rec, original), decision)) in records.zip(decisions).enumerate() {
+        if let Decision::DuplicateOf(target) = decision {
+            let keeper = keepers[target].as_ref().expect("validated keep target");
+            if let Some(reason) = rec.doi_removal_evidence(original).conflict_with(keeper) {
+                conflicts.insert(i, reason);
+            }
+        }
+    }
+    conflicts
+}
+
 pub(super) fn check_duplicate_sets(
+    queue: &ReviewQueue<'_>,
+    decisions: &[Decision],
+) -> Result<(), String> {
+    check_identifier_sets(queue, decisions)?;
+    if let Some((i, reason)) = doi_removal_conflicts(queue, decisions).first_key_value() {
+        let entry = &queue.entries[*i];
+        let target = &queue.entries[decisions[*i].target().expect("duplicate target")];
+        return Err(format!(
+            "Cannot remove {}:{} in favor of {}:{} on the shared DOI alone. {}. Inspect both originals and return this copy to pending or keep.",
+            entry.label,
+            entry.ordinal,
+            target.label,
+            target.ordinal,
+            reason.description()
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_identifier_sets(
     queue: &ReviewQueue<'_>,
     decisions: &[Decision],
 ) -> Result<(), String> {

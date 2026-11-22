@@ -292,3 +292,53 @@ fn author_initial_leads_need_an_uncrowded_full_citation_and_the_whole_abstract()
             .is_empty()
     );
 }
+
+#[test]
+fn translated_titles_supply_bounded_cross_source_inspection_only() {
+    let printed = "TY  - JOUR\nTI  - The colour of layered paper\nAU  - Fin, Arlo\nPY  - 2022\nJO  - Fixture Notebook\nVL  - 3\nSP  - 12\nEP  - 17\nAB  - The outer two layers reflected more light after drying.\nER  -\n";
+    let local = printed.replace(
+        "TI  - The colour of layered paper",
+        "T1  - La couleur du papier\nTT  - THE COLOUR OF LAYERED PAPER",
+    );
+    let pair = |a: &str, b: &str| {
+        let q = review_sources(&[("alpha", a), ("beta", b)]).unwrap();
+        assert!(q.metadata_hints().is_empty());
+        q.locator_pairs().translated_titles
+    };
+    assert_eq!(pair(printed, &local), [[1, 2]]);
+    assert_eq!(pair(&local, printed), [[1, 2]]);
+    for alternate in [
+        local.replace("TT  -", "T3  -"),
+        local.replace("TT  -", "TT  - Ambiguous\nTT  -"),
+        local.replace("THE COLOUR", "THE COLOR"),
+        local.replace("EP  - 17", "EP  - 18"),
+        local.replace("AU  - Fin, Arlo", "AU  - Fin, A."),
+        local.replace("PY  - 2022", "PY  - 2021"),
+        local.replace("more light", "less light"),
+        local.replace("AB  -", "N1  -"),
+        local.replace("ER  -", "DO  - unsupported value\nER  -"),
+    ] {
+        assert!(pair(printed, &alternate).is_empty(), "{alternate}");
+    }
+    let add = |s: &str, field: &str| s.replace("ER  -", &format!("{field}\nER  -"));
+    assert!(
+        pair(
+            &add(printed, "DO  - 10.0000/one"),
+            &add(&local, "DO  - 10.0000/two")
+        )
+        .is_empty()
+    );
+    assert!(
+        pair(
+            &add(printed, "DO  - 10.0000/one"),
+            &add(&local, "DO  - 10.0000/one")
+        )
+        .is_empty()
+    );
+    let crowded = printed.replace("TI  - The colour of layered paper\n", "");
+    let q = review_sources(&[("alpha", printed), ("beta", &local), ("gamma", &crowded)]).unwrap();
+    assert!(q.locator_pairs().translated_titles.is_empty());
+    let same_file = printed.to_owned() + &local;
+    let q = review_sources(&[("alpha", &same_file), ("beta", "")]).unwrap();
+    assert!(q.locator_pairs().translated_titles.is_empty());
+}

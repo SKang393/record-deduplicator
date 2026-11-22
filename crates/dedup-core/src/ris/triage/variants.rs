@@ -55,6 +55,7 @@ fn first_family(record: &Occurrence<'_>) -> Option<String> {
     (!family.is_empty()).then(|| family.to_owned())
 }
 
+#[derive(Clone, Copy)]
 struct Member<'a> {
     row: usize,
     record: &'a Occurrence<'a>,
@@ -62,7 +63,54 @@ struct Member<'a> {
     full_title: bool,
 }
 
+fn matching_abstracts(a: &Member<'_>, b: &Member<'_>) -> bool {
+    let (Ok(left), Ok(right)) = (
+        a.record.abstract_text(a.source),
+        b.record.abstract_text(b.source),
+    ) else {
+        return false;
+    };
+    // Avoid treating short database status text as report-level corroboration.
+    let words = left.split_whitespace();
+    words.clone().nth(MIN_ABSTRACT_WORDS - 1).is_some() && words.eq(right.split_whitespace())
+}
+
+#[derive(Default)]
+struct LocationBlock<'a> {
+    titles: BTreeMap<String, TitleBlock<'a>>,
+    // A third occurrence disqualifies the location from translated-title comparison.
+    members: Vec<Member<'a>>,
+}
+
 impl Occurrence<'_> {
+    /// True when the explicit TT on at least one side names the other primary title.
+    /// Every supplied TT must be singular, readable and agree in that direction.
+    pub fn translated_title_corresponds(&self, other: &Self) -> bool {
+        if !self
+            .fields
+            .iter()
+            .chain(&other.fields)
+            .any(|f| f.tag == "TT")
+        {
+            return false;
+        }
+        let (Some(left), Some(right)) = (title(self), title(other)) else {
+            return false;
+        };
+        if left == right {
+            return false;
+        }
+        for (record, expected) in [(self, right), (other, left)] {
+            let mut translations = record.fields.iter().filter(|f| f.tag == "TT");
+            if let Some(field) = translations.next() {
+                if translations.next().is_some() || text(field) != Some(expected) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     // This exporter-specific locator is used only for inspection across field types.
     fn scopus_article_locator(&self) -> Option<PublicationLocator> {
         if self.fields.iter().any(|f| matches!(f.tag, "SP" | "EP"))
@@ -91,6 +139,7 @@ pub struct LocatorPairs {
     pub title_variants: Vec<[usize; 2]>,
     pub complementary_ids: Vec<[usize; 2]>,
     pub author_initials: Vec<[usize; 2]>,
+    pub translated_titles: Vec<[usize; 2]>,
 }
 
 impl ReviewQueue<'_> {
@@ -146,15 +195,30 @@ impl ReviewQueue<'_> {
         if ids.conflict().is_some() || ids.doi.unsupported || ids.pmid.unsupported {
             return false;
         }
-        let (Ok(left), Ok(right)) = (
-            a.record.abstract_text(a.source),
-            b.record.abstract_text(b.source),
-        ) else {
+        matching_abstracts(a, b)
+    }
+
+    fn translated_title_pair(&self, a: &Member<'_>, b: &Member<'_>) -> bool {
+        let left = &self.entries[a.row - 1];
+        let right = &self.entries[b.row - 1];
+        if left.label == right.label
+            || left.disposition == Disposition::ReviewCandidate
+            || right.disposition == Disposition::ReviewCandidate
+            || !a.record.translated_title_corresponds(b.record)
+        {
+            return false;
+        }
+        let Some(authors) = a.record.authors() else {
             return false;
         };
-        // Avoid treating short database status text as report-level corroboration.
-        let words = left.split_whitespace();
-        words.clone().nth(MIN_ABSTRACT_WORDS - 1).is_some() && words.eq(right.split_whitespace())
+        let mut ids = ReportIdentifiers::default();
+        ids.observe(a.record);
+        ids.observe(b.record);
+        b.record.authors() == Some(authors)
+            && ids.conflict().is_none()
+            && !ids.doi.unsupported
+            && !ids.pmid.unsupported
+            && matching_abstracts(a, b)
     }
 
     /// Index a complete title and at most one explicit subtitle omission.
@@ -176,8 +240,7 @@ impl ReviewQueue<'_> {
             if !record.usable() {
                 continue;
             }
-            let (Some(title), Some(year), Some(kind)) = (
-                title(record),
+            let (Some(year), Some(kind)) = (
                 publication_year(record),
                 record.fields.first().and_then(text),
             ) else {
@@ -190,8 +253,18 @@ impl ReviewQueue<'_> {
             } else {
                 continue;
             };
-            let titles: &mut BTreeMap<String, TitleBlock> =
-                locations.entry((locator, year, kind)).or_default();
+            let location: &mut LocationBlock = locations.entry((locator, year, kind)).or_default();
+            let member = Member {
+                row: index + 1,
+                record,
+                source,
+                full_title: true,
+            };
+            if location.members.len() < 3 {
+                location.members.push(member);
+            }
+            let Some(title) = title(record) else { continue };
+            let titles = &mut location.titles;
             for (form, full_title) in [(title_key(&title), true), (without_subtitle(&title), false)]
             {
                 let Some(form) = form else { continue };
@@ -207,16 +280,28 @@ impl ReviewQueue<'_> {
                 };
                 if members.len() <= limit {
                     members.push(Member {
-                        row: index + 1,
-                        record,
-                        source,
                         full_title,
+                        ..member
                     });
                 }
             }
         }
 
-        for block in locations.into_values().flat_map(BTreeMap::into_values) {
+        for location in locations.values() {
+            if let [a, b] = location.members.as_slice() {
+                // C7 is exporter-specific; this lead requires both original SP/EP locators.
+                if self.translated_title_pair(a, b)
+                    && a.record.publication_locator().is_some()
+                    && b.record.publication_locator().is_some()
+                {
+                    pairs.translated_titles.push([a.row, b.row]);
+                }
+            }
+        }
+        for block in locations
+            .into_values()
+            .flat_map(|location| location.titles.into_values())
+        {
             if let ([a], [b]) = (block.scopus_articles.as_slice(), block.standard.as_slice()) {
                 if !b.record.fields.iter().any(|f| f.tag == "C7")
                     && self.complementary_id_pair(a, b)
@@ -263,6 +348,7 @@ impl ReviewQueue<'_> {
                 }
             }
         }
+        pairs.translated_titles.sort_unstable();
         pairs.title_variants.sort_unstable();
         pairs.complementary_ids.sort_unstable();
         pairs.author_initials.sort_unstable();

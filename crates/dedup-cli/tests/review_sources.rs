@@ -2152,3 +2152,55 @@ fn conflicted_draft_can_be_inspected_but_cannot_be_exported() {
             .contains("retained=2;suppressed=0")
     );
 }
+
+#[test]
+fn archived_doi_removal_with_report_counterevidence_is_deferred_on_update() {
+    let inputs = Inputs::new("doi-report-conflict");
+    let article = "TY  - JOUR\nTI  - Light in the mirror chamber\nM3  - Article\nDO  - 10.0000/chamber\nER  -\n";
+    let protocol = article
+        .replace("Light in the mirror chamber", "Mirror chamber protocol")
+        .replace("M3  - Article", "M3  - Study Protocol");
+    inputs.write("a.ris", article.as_bytes());
+    inputs.write("b.ris", format!("{article}{protocol}").as_bytes());
+    inputs.write("later.ris", b"TY  - JOUR\nTI  - A later survey\nER  -\n");
+    let sources = ["--ris-source", "a", "a.ris", "--ris-source", "b", "b.ris"];
+    let init = inputs.run(&[&["--init-decisions", "choices.tsv"][..], &sources].concat());
+    assert!(init.status.success());
+    let sheet = fs::read_to_string(inputs.0.join("choices.tsv"))
+        .unwrap()
+        .replace("a:1\tpending", "a:1\tkeep")
+        .replace("b:1\tpending", "b:1\tduplicate-of=a:1")
+        .replace("b:2\tpending", "b:2\tduplicate-of=a:1");
+    inputs.write("choices.tsv", sheet.as_bytes());
+
+    let rejected = inputs.export("refused", &sources);
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8(rejected.stderr)
+            .unwrap()
+            .contains("Cannot remove b:2 in favor of a:1")
+    );
+    assert!(!inputs.0.join("refused").exists());
+
+    let all = [&sources[..], &["--ris-source", "later", "later.ris"]].concat();
+    let update = inputs.run(&[&["--update-decisions", "choices.tsv", "update"][..], &all].concat());
+    assert!(update.status.success(), "{:?}", update.stderr);
+    let receipt = fs::read_to_string(inputs.0.join("update/carry-forward.tsv")).unwrap();
+    assert!(receipt.contains("b:1\tduplicate-of=a:1\tcarried\n"));
+    assert!(receipt.contains("b:2\tduplicate-of=a:1\tpending-protocol-article\n"));
+    let export = inputs.run(
+        &[
+            &["--export-reviewed", "update/choices.tsv", "reviewed"][..],
+            &all,
+        ]
+        .concat(),
+    );
+    assert!(export.status.success(), "{:?}", export.stderr);
+    let mapping = fs::read_to_string(inputs.0.join("reviewed/mapping.tsv")).unwrap();
+    assert!(mapping.contains("map\tpending\tb:2\t"));
+    assert!(mapping.contains("map\tduplicate-of=a:1\tb:1\t"));
+    assert_eq!(
+        fs::read(inputs.0.join("choices.tsv")).unwrap(),
+        sheet.as_bytes()
+    );
+}
