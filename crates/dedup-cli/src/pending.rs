@@ -156,6 +156,9 @@ pub(super) fn render(
         .filter(|d| **d == Decision::Pending)
         .count();
     writeln!(out, "type\tsignal\trows\tdetail")?;
+    if let Err(error) = super::reviewed::check_duplicate_sets(queue, &sheet.decisions) {
+        writeln!(out, "blocker\texport\tall\t{error}")?;
+    }
     let shown = conflicts.len() + remaining.len();
     let flagged = conflicts.len();
     match groups {

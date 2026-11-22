@@ -1,4 +1,6 @@
 //! Prompt for the arguments to an ordinary, local named-RIS review.
+mod transfer;
+
 use super::{
     decisions::Decision,
     pending::Groups,
@@ -102,6 +104,7 @@ fn ask_source_path(input: &mut dyn BufRead) -> Result<Option<String>, String> {
 pub(super) fn run(limits: ris::SourceLimits) -> Result<(), String> {
     let mut input = io::stdin().lock();
     eprintln!("Start a local RIS review. Type :cancel at any prompt to stop.");
+    eprintln!("Received an export folder? Type :transfer below to check or recover it.");
     let Some(sheet) = ask_path(
         &mut input,
         "New or saved decision sheet path (e.g. choices.tsv):",
@@ -109,6 +112,12 @@ pub(super) fn run(limits: ris::SourceLimits) -> Result<(), String> {
     else {
         return Ok(());
     };
+    if sheet == ":transfer"
+        && (cfg!(windows)
+            || fs::symlink_metadata(&sheet).is_err_and(|e| e.kind() == ErrorKind::NotFound))
+    {
+        return transfer::run(&mut input, limits);
+    }
     if sheet.is_empty() {
         return Err("Enter a filename for the decision sheet.".into());
     }
@@ -169,7 +178,7 @@ pub(super) fn run(limits: ris::SourceLimits) -> Result<(), String> {
         Vec::new()
     };
     let confirmation = if existing {
-        "Type yes to continue, or press Enter to cancel:"
+        "Type yes to reopen with the original inputs, or update to carry verified choices into a new folder with additional exports. Press Enter to cancel:"
     } else {
         "Type review to create the sheet and inspect pending groups now, or yes to create it and print the full queue. Press Enter to cancel:"
     };
@@ -225,6 +234,37 @@ pub(super) fn run(limits: ris::SourceLimits) -> Result<(), String> {
     let mut args = Vec::<OsString>::new();
     for (label, path) in sources {
         args.extend(["--ris-source".into(), label.into(), path.into()]);
+    }
+    if existing && answer.eq_ignore_ascii_case("update") {
+        let Some(destination) = ask_path(
+            &mut input,
+            "New folder for the updated choices.tsv and carry-forward.tsv (press Enter to cancel):",
+        )?
+        else {
+            return Ok(());
+        };
+        if destination.is_empty() {
+            return Ok(());
+        }
+        let directory = Path::new(&destination);
+        sources::run_action(
+            Action::Update {
+                earlier: sheet.as_ref(),
+                directory,
+            },
+            &args,
+            limits,
+        )?;
+        let updated = directory.join("choices.tsv");
+        eprintln!(
+            "Review the pending groups below. Save new decisions in {}.",
+            updated.display()
+        );
+        return sources::run_action(
+            Action::Pending(updated.as_os_str(), PendingMode::Reopen(&mut input)),
+            &args,
+            limits,
+        );
     }
     if !existing && answer.eq_ignore_ascii_case("review") {
         return sources::run_action(

@@ -75,6 +75,25 @@ impl NoticeTitle {
 }
 
 impl Occurrence<'_> {
+    /// A single full abstract from this occurrence, addressed in its original source.
+    pub fn abstract_text<'a>(&self, source: &'a str) -> Result<&'a str, &'static str> {
+        let mut fields = self.fields.iter().filter(|f| matches!(f.tag, "AB" | "N2"));
+        let field = fields.next().ok_or("absent")?;
+        if fields.next().is_some() {
+            return Err("multiple fields (see original)");
+        }
+        let (_, value) = source
+            .get(field.bytes.clone())
+            .and_then(|s| s.split_once('-'))
+            .ok_or("unavailable")?;
+        let value = value.trim();
+        if value.is_empty() {
+            Err("empty")
+        } else {
+            Ok(value)
+        }
+    }
+
     pub fn notice_title(&self) -> Option<NoticeTitle> {
         let title = title(self)?;
         let prefix = ["correction:", "correction to:", "erratum:"]

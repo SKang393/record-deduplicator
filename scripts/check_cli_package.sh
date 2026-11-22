@@ -436,8 +436,10 @@ grep -Fq 'Destination already exists.' prompts.txt
 grep -Fq "New export folder: $dest_path" prompts.txt
 printf '%s\n' 'Previous output' | cmp - "$handoff/Dossier occupé/reviewed.ris"
 reference_review --export-reviewed saved.tsv reference-export
-test "$(find "$dest" -print | wc -l)" -eq 4  # Directory and its three files.
-for file in reviewed.ris mapping.tsv reconciliation.tsv; do
+test "$(find "$dest" -print | wc -l)" -eq 5  # Directory, three payloads and their receipt.
+dedup verify-export --bundle "$dest" > verified-bundle.tsv
+grep -q "^bundle_consistent_without_originals" verified-bundle.tsv
+for file in reviewed.ris mapping.tsv reconciliation.tsv bundle.sha256; do
     cmp "reference-export/$file" "$dest/$file"
 done
 grep -Fxq $'summary\tall\t3\tretained=2;suppressed=1' "$dest/mapping.tsv"

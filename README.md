@@ -14,6 +14,30 @@ A reviewer chooses each copy to remove. Distinct reports of the same study and
 unresolved records can travel together into screening. The original downloads
 remain intact.
 
+## First review and search updates
+
+1. Run `dedup start` (`.\dedup.exe start` in Windows PowerShell). Enter a new sheet
+   path and give each original RIS download its own label. Type `review` to see
+   pending groups. Compare two occurrences with `:inspect catalog:1,index:1`.
+2. Edit the saved TSV. Mark a keeper `keep` and a confirmed identifier copy
+   `duplicate-of=catalog:1`. For a metadata-only copy, use
+   `verified-duplicate-of=catalog:1` followed by a tab and your reason.
+   Leave uncertain rows `pending`. A `blocker` row on reopen identifies a proposed
+   removal that prevents export. Inspect the named set and revise the sheet.
+   Save the sheet, enter a new export folder
+   in the guide, check the counts and type `write`.
+3. For a later search, run `dedup start` with the earlier sheet, all its original
+   downloads and the additional downloads under new labels. At confirmation,
+   type `update` and enter a new folder. Review `carry-forward.tsv` for the
+   earlier choices carried or deferred, and edit the new `choices.tsv`.
+   A changed group or keeper needs fresh review. A shared DOI can connect
+   separate reports. To start a cumulative review with every choice pending,
+   enter a new sheet path at the first prompt.
+4. Reopen any saved sheet with its own named downloads and type `yes`.
+   Copy the whole export folder. To check a received copy, run `dedup start` and type `:transfer` at the first prompt.
+   Use `dedup trace <mapping.tsv> <label:ordinal> <originals-directory>`
+   for the source bytes behind a decision.
+
 ## Try the CLI without Rust
 
 Open a successful **push** run on `main` and check its commit.
@@ -73,7 +97,7 @@ PowerShell or **`./dedup start`** in macOS Terminal. At the prompts:
    label. If its SHA-256 differs, the guide names the label and shows the
    saved hash. Run the guide again with the same sheet and select the original
    download for that label. Your saved choices carry over.
-   If a later search adds a download, follow [Add a later search export](#add-a-later-search-export).
+   To carry decisions into a later search, include the new downloads and type `update` at confirmation. See [Add a later search export](#add-a-later-search-export).
    At the reopened prompt, type `:leads` for the inspection-only pairs from
    the original queue, even when the pending count is zero. Copy both keys
    from a row into `:inspect KEY,KEY` to read the two source records.
@@ -238,6 +262,19 @@ even when their filenames or contents are identical.
   surnames when both names use comma form. Use `--inspect-pair` to see the
   evidence. The `inspect_only` row adds no editable decision and removes
   zero records. Either occurrence can have a sheet row through other evidence.
+- An `author_initials_locator` row points to two records from different exports
+  whose first author is written differently, for example `Veil, Iona May`
+  and `Veil, I. M.`. The full author lists must correspond in order. The
+  complete title (at least five words), publication year, RIS type, journal,
+  volume, issue, work type and final pages or article number must agree.
+  The pair must be alone in its title and location block. Each record must
+  supply one abstract of at least eight words with the same wording and case
+  after ignoring whitespace. Unsupported or conflicting DOI or PMID fields
+  and membership in a shared-identifier group withhold this lead.
+  In the guide, type `:leads`, then `:inspect KEY,KEY`. Check the original
+  author spellings, notes and endpoints. Separate reports can reuse an abstract.
+  The lead adds no editable row. Record a decision only where the saved sheet
+  already permits it. All other occurrences stay in the export.
 - A `complementary_id_locator` triage row gives an inspection lead when one
   export supplies only a DOI and another supplies only a PMID. Both occurrences
   must be free of identifier issues and shared-ID groups. They must be the only
@@ -694,6 +731,67 @@ This adds a `keep_reason` column to the verified trace. A plain `keep`
 has an empty reason. To withdraw the note from future exports, restore
 `keep`, clear the reason cell, and export to a new directory.
 
+### Verify a transferred review folder
+
+Send the whole export folder with its member names intact. Record the SHA-256
+of `bundle.sha256` before sending and communicate it through a separate trusted
+channel. On Windows, open PowerShell in the extracted program folder.
+
+1. Run `.\dedup.exe start`. At the sheet prompt, type `:transfer`, paste the
+   received folder path, then paste the separately supplied digest. Press Enter
+   at the digest prompt if you only want to check the files against each other.
+2. Read the result. A receipt match ties the copy to the digest you supplied.
+   To check the actual decisions and source bytes, type `replay`. Select the
+   existing sheet and the original RIS file for each saved label as prompted.
+   Use `replay asreview` if the transfer should include the screening companion.
+   Press Enter after a folder check to finish with the files untouched.
+3. If a check fails, ask the sender for a complete copy and confirm the digest.
+   A reviewer with the saved materials can type `recover`, choose `standard`
+   or `asreview` to match the intended export, and name a new folder outside
+   the received one. Check the counts and type `write`. If you supplied a
+   digest, recovery checks the new receipt against it before publishing.
+
+For the same read-only folder check from a command line:
+
+```sh
+dedup verify-export --bundle reviewed
+```
+
+A successful recipient check reports `bundle_consistent_without_originals` and
+the SHA-256 of `bundle.sha256`. The receipt lists the reviewed RIS, mapping,
+counts and any warning or screening companion files. The verifier also checks
+copy-to-keeper links, retained output order, warning fields against the retained
+RIS, and the screening companion when present. Other files in the folder are
+outside the receipt. Exit 2 reports a mismatch.
+
+For an independent transfer check, record the receipt digest before sending
+the folder and give it to the recipient through a trusted channel. The recipient
+can append `--expect-sha256` followed by that digest. A receipt supplied with
+the files can be replaced along with them. Agreement alone cannot authenticate
+the sender, their decisions or the original byte offsets.
+
+To check the source evidence, use your saved decision sheet and all named
+originals. Keep the same labels even if files or folders have been renamed.
+
+```sh
+dedup verify-export --bundle reviewed --decisions choices.tsv --ris-source cat downloads/catalog.ris --ris-source idx downloads/index.ris
+```
+
+This read-only check reproduces the export and compares every product file,
+including exact warning text and field offsets in the original files. Success
+reports `bundle_reproduced_from_originals_and_sheet`. Include `--asreview-ris`
+after the sheet to require the screening companion explicitly. Put
+`--large-originals` before `verify-export` if your review required it.
+
+**Older folders.** If the receipt is missing, first request the complete transfer.
+For a known older folder, use `--legacy-bundle` in place of `--bundle` with
+the saved sheet and originals. It reports `legacy_payload_reproduced_without_receipt`
+only when every expected payload matches. A record without competing identifier
+fields needs no warning file. If the older exporter omitted warnings now required,
+reopen the saved sheet and export to a new folder. With only the older files,
+the positional check below can verify the RIS fingerprint and counts. The
+original warning evidence and the intended optional files remain unconfirmed.
+
 ### Reconcile a reviewed export before screening
 
 Before handing off a reviewed RIS file, compare its exact bytes with the output
@@ -728,8 +826,7 @@ The mapping records a single `pending` status and a single `not-candidate`
 status. It cannot independently verify the identifier/metadata split within
 pending or the flagged/unflagged split outside the sheet. Runs with the
 same per-source counts can yield indistinguishable reports. The displayed
-hash identifies the file you checked. For exact reproduction, compare all
-three files with a fresh export from the saved review.
+hash identifies the file you checked. For exact reproduction, use the bundle check with the saved sheet and original downloads.
 
 Use a mapping whose origin and integrity you trust independently. The check
 compares the selected RIS bytes with that mapping's output fingerprint. If two
@@ -782,23 +879,16 @@ an unused destination such as `retry`. Check the new RIS and source counts
 against its mapping.
 
 ```sh
-dedup verify-export retry/mapping.tsv retry/reviewed.ris retry/reconciliation.tsv
+dedup verify-export --bundle retry
 ```
 
-If you also have an earlier folder called `reviewed` whose contents are
-uncertain, compare all three files against the successful retry from
-the same CLI version, sheet and sources. A matching RIS and mapping alone
-leaves the counts file unchecked.
+If an earlier transfer is uncertain, take the receipt digest printed for the
+successful retry. Run `dedup verify-export --bundle reviewed --expect-sha256 DIGEST`
+with that value to compare the complete recorded payload. For an older folder
+without a receipt, use the source-backed legacy check above.
 
-```sh
-cmp reviewed/reviewed.ris retry/reviewed.ris &&
-  cmp reviewed/mapping.tsv retry/mapping.tsv &&
-  cmp reviewed/reconciliation.tsv retry/reconciliation.tsv
-```
-
-In Bash (Git Bash on Windows), this exits zero only when all three files
-match byte for byte. If any file is missing or differs, hand off the
-verified retry folder as a unit and preserve the earlier folder for review.
+If any file is missing or differs, hand off the verified retry folder as a unit
+and preserve the earlier folder for review.
 
 ### Import mixed RIS titles and abstracts into ASReview
 
@@ -864,6 +954,43 @@ links unresolved. ASReview's row position, group ID and a shared DOI cannot
 establish that link. The follow-up's pending status belongs to deduplication
 and can coexist with its later screening decision.
 
+### Check identifiers after import
+
+When a retained record has multiple DOI fields (including recognized DOI resolver
+URLs), or multiple URLs including a recognized DOI or PubMed URL, the export
+includes `identifier-warnings.tsv`. Check this file before relying on imported
+identifiers. Both RIS files keep the original identifier fields in source order.
+
+Each warning row gives the retained output number, the original source label
+and one-based ordinal, and the zero-based, end-exclusive byte range of one `DO`
+or `UR` field. The last column shows that field, including continuations.
+Backslash, tab and line endings appear as `\\`, `\t`, `\r` and `\n`.
+Other control characters use `\u{...}`. Match the occurrence to the decision
+and source SHA-256 in `mapping.tsv`. Use `dedup trace` with that mapping and
+the original downloads to verify the source before interpreting the fields.
+
+For example, a fictional journal record contained three different `DO` values.
+Pandoc's CSL JSON kept the first. The Zotero RIS translator kept the last.
+A DOI in `DO` and a different DOI in `UR` can both survive in separate metadata
+fields even when a formatted reference prints only one. Check the original for
+each flagged occurrence. Repeated equivalent spellings can also trigger a warning.
+A shared identifier across separate reports and a record with no identifier
+each retain their existing review disposition.
+
+### Convert reviewed RIS to CSL JSON with Pandoc
+
+Pandoc 3.8.3 reads journal records with an abstract stored only in `N2` but omits that
+abstract from CSL JSON. If your downloads use `N2`, export with
+`--asreview-ris` and verify the companion checksum as described above.
+Convert the companion, which uses `AB` for the abstract:
+
+```sh
+pandoc --from=ris --to=csljson --output=screening.json for-screening/asreview.ris
+```
+
+Keep the reviewed RIS, mapping and reconciliation alongside the conversion.
+The mapping links review decisions to the original downloads.
+
 ### Import the reviewed RIS into Zotero
 
 In Zotero, choose **File → Import… → A file** and select `reviewed.ris` from
@@ -912,43 +1039,37 @@ If the later label is absent from the saved sheet, use a new cumulative sheet.
 Using the earlier `reviewed.ris` as input would lose the removed occurrences
 and their original source keys from the new review.
 
-For example, put the later download in `april.ris` alongside `catalog.ris`
-and `index.ris`. In Bash, validate the first sheet before creating the second.
-Use `--init-decisions` in place of `--init-metadata-decisions` if the first
-sheet used identifier-only decisions.
+For example, keep the original `catalog.ris` and `index.ris`, then add
+`april.ris` under a new label. In Bash:
 
 ```sh
-review() { dedup review-ids "$@" --ris-source cat catalog.ris --ris-source idx index.ris; }
-april() { review "$@" --ris-source apr april.ris; }
-review --resume-decisions choices.tsv && april --init-metadata-decisions choices-april.tsv
+april() { dedup review-ids "$@" --ris-source cat catalog.ris --ris-source idx index.ris --ris-source apr april.ris; }
+april --update-decisions choices.tsv april-review
+april --pending-decisions april-review/choices.tsv
+april --inspect-pair april-review/choices.tsv apr:1 cat:1
 ```
 
-Every editable row starts pending. These commands list earlier choices for
-those rows and inspect one earlier copy and keeper in the current review.
+The update creates a new folder. Its `choices.tsv` uses the earlier sheet's
+decision mode. Its `carry-forward.tsv` records the SHA-256 of the earlier
+sheet and of the new sheet before editing, and lists what happened to each
+earlier explicit choice. Keep this receipt with both sheets.
+
+A choice and its rationale carry over when the named originals match their
+saved fingerprints and the occurrence has the same editable DOI, PMID and
+metadata groups. For a removal, the keeper's groups must also agree.
+Changed groups require another decision. An occurrence that loses its last
+editable group stays in the export. Newly eligible rows and earlier pending
+rows start pending. A missing or changed earlier download, invalid decision
+set, or existing destination stops the update.
+
+Inspect the pending groups, then save any new decisions in
+`april-review/choices.tsv`. To consult prior choices for still-pending rows,
+run `april --pending-decisions april-review/choices.tsv --earlier-sheet choices.tsv`.
+To start every row pending, use the ordinary sheet creation command with all
+the named inputs.
 
 ```sh
-april --pending-decisions choices-april.tsv --earlier-sheet choices.tsv
-april --inspect-pair choices-april.tsv idx:1 cat:1
-```
-
-The read-only list checks both sheets against the named downloads, including
-each earlier source's SHA-256. If a fingerprint differs, locate the original
-download. The list locates each occurrence by `label:ordinal` because output
-numbers can change between exports. For an earlier removal, the last
-column shows the former keeper's decision in the current sheet. The earlier
-choice describes what was saved, even if the current group has changed.
-Consult the earlier sheet for note text.
-
-Check the current group for new members, including distinct reports that
-share a DOI. If the comparison supports the earlier choice, enter the keeper,
-the copy's decision and any required rationale in the new sheet. Each new copy
-needs its own decision. Leave uncertain rows pending. An earlier occurrence
-now outside the sheet stays in the export. The ordinary pending view below
-also includes new rows and rows left unresolved in the earlier review.
-
-```sh
-april --pending-decisions choices-april.tsv
-april --export-reviewed choices-april.tsv reviewed-april
+april --export-reviewed april-review/choices.tsv reviewed-april
 dedup verify-export reviewed-april/mapping.tsv reviewed-april/reviewed.ris reviewed-april/reconciliation.tsv
 dedup trace reviewed-april/mapping.tsv idx:1 .
 ```

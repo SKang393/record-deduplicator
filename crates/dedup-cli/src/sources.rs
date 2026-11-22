@@ -66,9 +66,21 @@ pub(super) enum Action<'a> {
     },
     Resume(&'a OsStr),
     Pending(&'a OsStr, PendingMode<'a>),
+    Update {
+        earlier: &'a OsStr,
+        directory: &'a Path,
+    },
     EarlierChoices {
         current: &'a OsStr,
         earlier: &'a OsStr,
+    },
+    VerifyBundle(&'a OsStr, super::bundle::Request<'a>),
+    Recover {
+        sheet: &'a OsStr,
+        directory: &'a Path,
+        include_asreview: bool,
+        pin: Option<&'a str>,
+        input: &'a mut dyn BufRead,
     },
     InspectPair(&'a OsStr, &'a OsStr, &'a OsStr),
     Export {
@@ -99,6 +111,13 @@ pub(super) fn run(args: &[OsString], limits: ris::SourceLimits) -> Result<(), St
                 rest,
             )
         }
+        [flag, earlier, directory, rest @ ..] if flag == "--update-decisions" => (
+            Action::Update {
+                earlier,
+                directory: directory.as_ref(),
+            },
+            rest,
+        ),
         [flag, path, rest @ ..] if flag == "--resume-decisions" => (Action::Resume(path), rest),
         [flag, current, from, earlier, rest @ ..]
             if flag == "--pending-decisions" && from == "--earlier-sheet" =>
@@ -128,6 +147,31 @@ pub(super) fn run(args: &[OsString], limits: ris::SourceLimits) -> Result<(), St
         _ => (Action::Review, args),
     };
     run_action(action, args, limits)
+}
+
+fn earlier_review<'a>(
+    earlier: &OsStr,
+    queue: &ReviewQueue<'a>,
+    manifest: &[String],
+    limits: ris::SourceLimits,
+) -> Result<(String, ReviewQueue<'a>, ResumedSheet), String> {
+    let earlier_text =
+        super::decisions::read_sheet(earlier).map_err(|e| format!("Earlier sheet: {e}"))?;
+    let labels = super::decisions::saved_source_labels(&earlier_text);
+    let (inputs, identities): (Vec<_>, Vec<_>) = queue
+        .sources
+        .iter()
+        .zip(manifest)
+        .filter(|(source, _)| labels.contains(source.label))
+        .map(|(source, identity)| ((source.label, source.source.original), identity.clone()))
+        .unzip();
+    if inputs.is_empty() {
+        return Err("Cannot locate any earlier named inputs. Check the earlier sheet and select its original downloads along with the update.".into());
+    }
+    let earlier_queue = ris::review_sources_with_limits(&inputs, limits).map_err(queue_error)?;
+    let earlier_sheet = super::decisions::parse_sheet(&earlier_text, &earlier_queue, &identities)
+        .map_err(|e| format!("Earlier sheet: {e}"))?;
+    Ok((earlier_text, earlier_queue, earlier_sheet))
 }
 
 pub(super) fn run_action(
@@ -228,29 +272,22 @@ pub(super) fn run_action(
             None
         }
         Action::Resume(path) => Some(super::decisions::resume(path, &queue, &manifest)?),
+        Action::Update { earlier, directory } => {
+            let (text, previous, sheet) = earlier_review(earlier, &queue, &manifest, limits)?;
+            let update = super::update::prepare(&queue, &manifest, &previous, &sheet, &text)?;
+            return update.publish(directory, || {
+                recheck_sources()?;
+                if super::decisions::read_sheet(earlier)? != text {
+                    return Err("Earlier decision sheet changed during update.".into());
+                }
+                Ok(())
+            });
+        }
         Action::EarlierChoices { current, earlier } => {
             let sheet = super::decisions::resume(current, &queue, &manifest)
                 .map_err(|e| format!("Current sheet: {e}"))?;
-            let earlier_text =
-                super::decisions::read_sheet(earlier).map_err(|e| format!("Earlier sheet: {e}"))?;
-            let labels = super::decisions::saved_source_labels(&earlier_text);
-            let (inputs, identities): (Vec<_>, Vec<_>) = queue
-                .sources
-                .iter()
-                .zip(&manifest)
-                .filter(|(source, _)| labels.contains(source.label))
-                .map(|(source, identity)| {
-                    ((source.label, source.source.original), identity.clone())
-                })
-                .unzip();
-            if inputs.is_empty() {
-                return Err("Cannot locate any earlier named inputs. Check the earlier sheet and select its original downloads along with the update.".into());
-            }
-            let earlier_queue =
-                ris::review_sources_with_limits(&inputs, limits).map_err(queue_error)?;
-            let earlier_sheet =
-                super::decisions::parse_sheet(&earlier_text, &earlier_queue, &identities)
-                    .map_err(|e| format!("Earlier sheet: {e}"))?;
+            let (_, earlier_queue, earlier_sheet) =
+                earlier_review(earlier, &queue, &manifest, limits)?;
             recheck_sources()?;
             let mut out = io::BufWriter::new(io::stdout().lock());
             return super::pending::earlier_choices(
@@ -262,6 +299,55 @@ pub(super) fn run_action(
             )
             .and_then(|()| out.flush())
             .map_err(|_| "Cannot write earlier choices.".into());
+        }
+        Action::VerifyBundle(path, request) => {
+            let sheet = super::decisions::resume(path, &queue, &manifest)?;
+            return request.replay(&queue, &manifest, &sheet.decisions);
+        }
+        Action::Recover {
+            sheet,
+            directory,
+            include_asreview,
+            pin,
+            input,
+        } => {
+            let saved = super::decisions::read_sheet(sheet)?;
+            let decisions = super::decisions::parse_sheet(&saved, &queue, &manifest)?.decisions;
+            let export = super::reviewed::prepare(&queue, &manifest, &decisions, include_asreview)?;
+            if !super::start::confirm_export(
+                input,
+                sheet.as_ref(),
+                directory,
+                &export,
+                &queue,
+                &decisions,
+            )? {
+                return Err("Recovery cancelled before writing the new folder.".into());
+            }
+            export.publish_if(directory, |staged| {
+                if pin.is_some() {
+                    super::bundle::Request::open(staged, false, pin).map_err(|e| format!(
+                        "Recovery stopped before publication. {e} Confirm the sheet, originals, export format and separately supplied digest."
+                    ))?;
+                }
+                recheck_sources()?;
+                if super::decisions::read_sheet(sheet)? != saved {
+                    return Err("Decision sheet changed after the recovery preview. Reopen the saved sheet and check the choices again.".into());
+                }
+                Ok(true)
+            })?;
+            eprintln!(
+                "Recovered the export from the saved sheet and originals in {}.",
+                directory.display()
+            );
+            if pin.is_some() {
+                eprintln!("The recovered receipt matches the separately supplied digest.");
+            } else {
+                eprintln!(
+                    "To confirm this was the intended transfer, compare the new receipt digest with the sender's separately recorded value."
+                );
+            }
+            return Ok(());
         }
         Action::InspectPair(path, left, right) => {
             let sheet = super::decisions::resume(path, &queue, &manifest)?;
@@ -342,7 +428,9 @@ pub(super) fn run_action(
                         }
                         Inspection::ListLeads => {
                             let pairs = queue.locator_pairs();
-                            let count = pairs.title_variants.len() + pairs.complementary_ids.len();
+                            let count = pairs.title_variants.len()
+                                + pairs.complementary_ids.len()
+                                + pairs.author_initials.len();
                             eprintln!(
                                 "Inspection-only pairs: {count}. Use :inspect with the two keys from a row. These pairs add no decision rows. Both records stay in the export unless a saved decision removes one. The guide keeps no history of viewed pairs."
                             );
@@ -393,7 +481,7 @@ pub(super) fn run_action(
                         decisions = current;
                         continue;
                     }
-                    let published = export.publish_if(&directory, || {
+                    let published = export.publish_if(&directory, |_| {
                         let latest = read_current_sheet()?;
                         if latest == approved_sheet {
                             return Ok(true);
@@ -408,7 +496,7 @@ pub(super) fn run_action(
                         continue;
                     }
                     eprintln!(
-                        "Saved {} with mapping.tsv and reconciliation.tsv.",
+                        "Saved {} with mapping.tsv and reconciliation.tsv. Transfer the whole folder, including bundle.sha256. In dedup start, type :transfer to check a received folder.",
                         directory.join("reviewed.ris").display()
                     );
                     break;
@@ -441,15 +529,28 @@ fn write_inspection_leads(
     pairs: ris::LocatorPairs,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    for (signal, leads) in [
-        ("title_variant_locator", pairs.title_variants),
-        ("complementary_id_locator", pairs.complementary_ids),
+    for (signal, leads, detail) in [
+        (
+            "title_variant_locator",
+            pairs.title_variants,
+            "inspect_only",
+        ),
+        (
+            "complementary_id_locator",
+            pairs.complementary_ids,
+            "inspect_only",
+        ),
+        (
+            "author_initials_locator",
+            pairs.author_initials,
+            "inspect_only;matching=title,ordered_authors_with_initials,year,type,publication_location,abstract_wording",
+        ),
     ] {
         for rows in leads {
             let [a, b] = rows.map(|row| &queue.entries[row - 1]);
             writeln!(
                 out,
-                "triage\t{signal}\t{}:{},{}:{}\tinspect_only",
+                "triage\t{signal}\t{}:{},{}:{}\t{detail}",
                 a.label, a.ordinal, b.label, b.ordinal
             )?;
         }
@@ -470,7 +571,12 @@ fn render_queue(
     };
     super::render(&queue.review, out, reference)?;
     let (decisions, hints) = match sheet {
-        Some(sheet) => (Some(sheet.decisions), sheet.metadata_hints),
+        Some(sheet) => {
+            if let Err(error) = super::reviewed::check_duplicate_sets(queue, &sheet.decisions) {
+                writeln!(out, "blocker\texport\tall\t{error}")?;
+            }
+            (Some(sheet.decisions), sheet.metadata_hints)
+        }
         None => (None, None),
     };
     for hint in hints.unwrap_or_else(|| queue.metadata_hints()) {
@@ -497,6 +603,12 @@ fn render_queue(
         }
     }
     let pairs = queue.locator_pairs();
+    if guided && !pairs.author_initials.is_empty() {
+        eprintln!(
+            "Found {} author-initial comparisons with matching titles, publication locations and abstract wording. Type :leads when reviewing the sheet to see their keys.",
+            pairs.author_initials.len()
+        );
+    }
     if guided && !pairs.complementary_ids.is_empty() {
         eprintln!(
             "Look for complementary_id_locator to see optional comparisons ({} total). The citation details match, with a DOI in one source and a PMID in the other. Reopen the guide and type :leads to find these keys again. These leads add no removal decisions.",

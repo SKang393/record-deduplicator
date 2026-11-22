@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use super::{Field, Occurrence, ReviewQueue};
 use crate::normalize::pagination::{Pagination, parse_pagination};
 
+mod initials;
 mod variants;
 pub use variants::LocatorPairs;
 mod citation;

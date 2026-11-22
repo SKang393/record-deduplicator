@@ -31,7 +31,7 @@ fn columns(row: &str) -> Option<Columns> {
     fields.next().is_none().then_some(values)
 }
 
-fn check(mapping: &str, report: &str) -> Result<(), String> {
+pub(super) fn check(mapping: &str, report: &str) -> Result<(), String> {
     let mut lines = report.lines();
     if lines.next() != Some(HEADER) {
         return Err("Unexpected reconciliation.tsv header.".into());

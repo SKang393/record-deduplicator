@@ -7,7 +7,7 @@ use std::{
 
 use dedup_core::{
     identifier_review::Identifier,
-    ris::{CitationValue, Field, Occurrence, ReportIdentifiers, ReviewQueue},
+    ris::{CitationValue, Field, ReportIdentifiers, ReviewQueue},
 };
 
 use super::decisions::Decision;
@@ -176,25 +176,6 @@ fn display_value(value: &CitationValue) -> String {
     text
 }
 
-// Use the full field span so a difference on a continuation line stays visible.
-fn abstract_text<'a>(record: &Occurrence<'_>, raw: &'a str) -> Result<&'a str, &'static str> {
-    let mut fields = record
-        .fields
-        .iter()
-        .filter(|f| matches!(f.tag, "AB" | "N2"));
-    let field = fields.next().ok_or("absent")?;
-    if fields.next().is_some() {
-        return Err("multiple fields (see original)");
-    }
-    let relative = field.bytes.start - record.bytes.start..field.bytes.end - record.bytes.start;
-    let (_, value) = raw[relative].split_once('-').expect("parsed field header");
-    let value = value.trim();
-    if value.is_empty() {
-        return Err("empty");
-    }
-    Ok(value)
-}
-
 fn display_word(word: Option<&str>) -> String {
     match word {
         None => "(end of abstract)".into(),
@@ -258,8 +239,7 @@ pub(super) fn pair(
         for named in &queue.sources {
             if named.label == label {
                 if let Some(rec) = named.source.occurrences.get(ordinal - 1) {
-                    let raw = &named.source.original[rec.bytes.clone()];
-                    return Ok((offset + ordinal - 1, rec, raw));
+                    return Ok((offset + ordinal - 1, rec, named.source.original));
                 }
                 break;
             }
@@ -306,10 +286,13 @@ pub(super) fn pair(
         };
         writeln!(out, "  {line}").map_err(write_error)?;
     }
+    if first.1.authors_match_by_initials(second.1) {
+        writeln!(out, "  Author comparison: the first author differs in initial form. The family names and given names or initials correspond in the listed order.").map_err(write_error)?;
+    }
     compare_abstracts(
         &mut out,
-        abstract_text(first.1, first.2),
-        abstract_text(second.1, second.2),
+        first.1.abstract_text(first.2),
+        second.1.abstract_text(second.2),
     )
     .map_err(write_error)?;
     let mut ids = ReportIdentifiers::default();
@@ -322,7 +305,8 @@ pub(super) fn pair(
         };
         writeln!(out, "Conflicting supported {kind} values prevent combining these two occurrences in a reviewed export.").map_err(write_error)?;
     }
-    for (index, rec, raw) in [first, second] {
+    for (index, rec, source) in [first, second] {
+        let raw = &source[rec.bytes.clone()];
         let entry = &queue.entries[index];
         let status = sheet_status(&decisions[index], queue);
         writeln!(

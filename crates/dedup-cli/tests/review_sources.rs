@@ -655,7 +655,78 @@ fn asreview_companion_preserves_the_selected_occurrences_and_field_values() {
         )
     );
     assert!(read("screen", "mapping.tsv").contains("map\tpending\tcat:2\t"));
-    assert_eq!(fs::read_dir(inputs.0.join("ordinary")).unwrap().count(), 3);
+    assert_eq!(fs::read_dir(inputs.0.join("ordinary")).unwrap().count(), 4);
+}
+
+#[test]
+fn identifier_warnings_trace_only_retained_records_with_competing_fields() {
+    let inputs = Inputs::new("identifier-warnings");
+    let first = "DO  - 10.0000/east\r\n";
+    let second = "DO  - 10.0000/west\r\n  literal\\n\tpart\r\n";
+    let doi = "DO  - 10.0000/third\r\n";
+    let resolver = "UR  - https://doi.org/10.0000/fourth\r\n";
+    let web = "UR  - https://example.invalid/item\r\n";
+    let pmid = "UR  - https://pubmed.ncbi.nlm.nih.gov/1234/\r\n";
+    let cat = format!(
+        "TY  - JOUR\r\nTI  - Caf\u{e9}\r\n{first}{second}ER  -\r\n\
+         TY  - JOUR\r\n{doi}{resolver}ER  -\r\n\
+         TY  - JOUR\r\n{web}{pmid}ER  -\r\n\
+         TY  - JOUR\r\nDO  - 10.0000/copy\r\nER  -\r\n"
+    );
+    inputs.write("cat.ris", cat.as_bytes());
+    inputs.write(
+        "later.ris",
+        b"TY  - JOUR\nDO  - 10.0000/copy\nDO  - 10.0000/copy\nER  -\nTY  - JOUR\nER  -\n",
+    );
+    let sources = [
+        "--ris-source",
+        "cat",
+        "cat.ris",
+        "--ris-source",
+        "later",
+        "later.ris",
+    ];
+    assert!(
+        inputs
+            .run(&[&["--init-decisions", "choices.tsv"][..], &sources].concat())
+            .status
+            .success()
+    );
+    let sheet = fs::read_to_string(inputs.0.join("choices.tsv"))
+        .unwrap()
+        .replace("cat:4\tpending", "cat:4\tkeep")
+        .replace("later:1\tpending", "later:1\tduplicate-of=cat:4");
+    inputs.write("choices.tsv", sheet.as_bytes());
+    let mut expected = String::from("output\toccurrence\tfield_start\tfield_end\toriginal_field\n");
+    for (n, field) in [
+        (1, first),
+        (1, second),
+        (2, doi),
+        (2, resolver),
+        (3, web),
+        (3, pmid),
+    ] {
+        let start = cat.find(field).unwrap();
+        let end = start + field.len();
+        let escaped = field
+            .replace('\\', "\\\\")
+            .replace('\r', "\\r")
+            .replace('\n', "\\n")
+            .replace('\t', "\\t");
+        expected.push_str(&format!("{n}\tcat:{n}\t{start}\t{end}\t{escaped}\n"));
+    }
+    for (folder, options) in [
+        ("plain", sources.to_vec()),
+        ("screen", [&["--asreview-ris"][..], &sources].concat()),
+    ] {
+        let export = inputs.export(folder, &options);
+        assert!(export.status.success(), "{:?}", export.stderr);
+        assert!(String::from_utf8_lossy(&export.stderr).contains("identifier-warnings.tsv"));
+        assert_eq!(
+            fs::read_to_string(inputs.0.join(folder).join("identifier-warnings.tsv")).unwrap(),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -1878,4 +1949,206 @@ fn large_original_can_be_reopened_exported_and_traced_under_its_original_key() {
         count + 1,
         original.len()
     )));
+}
+
+#[test]
+fn update_preserves_named_choices_and_reopens_changed_groups() {
+    let inputs = Inputs::new("update");
+    let stable = "TY  - JOUR\nTI  - Tidal survey results\nAU  - Reed, A.\nPY  - 2020\nJO  - Model Journal\nVL  - 1\nSP  - 1-9\nER  -\n";
+    let shared = "TY  - JOUR\nDO  - 10.0000/season\nER  -\n";
+    // Only the keeper belongs to the PMID group that grows in the next search.
+    let keeper = shared.replace("ER  -", "UR  - https://pubmed.ncbi.nlm.nih.gov/42/\nER  -");
+    inputs.write("b.ris", format!("{stable}{keeper}").as_bytes());
+    inputs.write("c.ris", format!("{stable}{shared}").as_bytes());
+    inputs.write(
+        "a.ris",
+        b"TY  - JOUR\nUR  - https://pubmed.ncbi.nlm.nih.gov/42/\nER  -\n",
+    );
+    let first = ["--ris-source", "b", "b.ris", "--ris-source", "c", "c.ris"];
+    let cumulative = [&["--ris-source", "a", "a.ris"][..], &first].concat();
+    let run = |action: &[&str], sources: &[&str]| inputs.run(&[action, sources].concat());
+    assert!(
+        run(&["--init-metadata-decisions", "first.tsv"], &first)
+            .status
+            .success()
+    );
+    let original = fs::read_to_string(inputs.0.join("first.tsv"))
+        .unwrap()
+        .replace("b:1\tpending", "b:1\tkeep-with-reason\tFull citation.")
+        .replace(
+            "c:1\tpending",
+            "c:1\tverified-duplicate-of=b:1\tSame pages and authors.",
+        )
+        .replace("b:2\tpending", "b:2\tkeep")
+        .replace("c:2\tpending", "c:2\tduplicate-of=b:2");
+    inputs.write("first.tsv", original.as_bytes());
+    let update = |dir| run(&["--update-decisions", "first.tsv", dir], &cumulative);
+    let result = update("second");
+    assert!(result.status.success(), "{:?}", result.stderr);
+    let sheet = fs::read_to_string(inputs.0.join("second/choices.tsv")).unwrap();
+    assert!(sheet.contains("b:1\tkeep-with-reason\tFull citation.\n"));
+    assert!(sheet.contains("c:1\tverified-duplicate-of=b:1\tSame pages and authors.\n"));
+    for key in ["a:1", "b:2", "c:2"] {
+        assert!(sheet.contains(&format!("{key}\tpending\n")));
+    }
+    let receipt = fs::read_to_string(inputs.0.join("second/carry-forward.tsv")).unwrap();
+    assert!(receipt.contains("c:2\tduplicate-of=b:2\tpending-group-changed\n"));
+    assert!(
+        run(
+            &["--export-reviewed", "second/choices.tsv", "screen"],
+            &cumulative
+        )
+        .status
+        .success()
+    );
+    let mapping = fs::read_to_string(inputs.0.join("screen/mapping.tsv")).unwrap();
+    assert!(mapping.contains("summary\tall\t5\tretained=4;suppressed=1"));
+    assert_failed_before_report(update("second"));
+    assert_eq!(
+        fs::read_to_string(inputs.0.join("second/choices.tsv")).unwrap(),
+        sheet
+    );
+    assert_eq!(
+        fs::read_to_string(inputs.0.join("second/carry-forward.tsv")).unwrap(),
+        receipt
+    );
+
+    // Growing past the bounded metadata hint drops both earlier actionable rows.
+    inputs.write("a.ris", stable.repeat(15).as_bytes());
+    assert!(update("overflow").status.success());
+    let receipt = fs::read_to_string(inputs.0.join("overflow/carry-forward.tsv")).unwrap();
+    assert!(receipt.contains("c:1\tverified-duplicate-of=b:1\toutside-sheet\n"));
+    assert!(receipt.contains("c:2\tduplicate-of=b:2\tcarried\n"));
+    assert!(
+        !fs::read_to_string(inputs.0.join("overflow/choices.tsv"))
+            .unwrap()
+            .contains("c:1\t")
+    );
+
+    inputs.write(
+        "b.ris",
+        format!("{stable}{keeper}")
+            .replace("Tidal", "Tides")
+            .as_bytes(),
+    );
+    assert_failed_before_report(update("changed"));
+    assert!(!inputs.0.join("changed").exists());
+    assert_eq!(
+        fs::read_to_string(inputs.0.join("first.tsv")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn saved_guide_explicitly_updates_then_reopens_without_reentering_sources() {
+    let inputs = Inputs::new("guided-update");
+    let record = b"TY  - JOUR\nDO  - 10.0000/glaze\nER  -\n";
+    inputs.write("one.ris", record);
+    inputs.write("two.ris", record);
+    inputs.write("new.ris", b"TY  - JOUR\nDO  - 10.0000/ink\nER  -\n");
+    let sources = [
+        "--ris-source",
+        "b",
+        "one.ris",
+        "--ris-source",
+        "c",
+        "two.ris",
+    ];
+    let init = inputs.run(&[&["--init-decisions", "winter.tsv"][..], &sources].concat());
+    assert!(init.status.success());
+    let winter = fs::read_to_string(inputs.0.join("winter.tsv"))
+        .unwrap()
+        .replace("b:1\tpending", "b:1\tkeep")
+        .replace("c:1\tpending", "c:1\tduplicate-of=b:1");
+    inputs.write("winter.tsv", winter.as_bytes());
+    let guide = |answers: &str| {
+        inputs.write(
+            "answers.txt",
+            format!("winter.tsv\nb\none.ris\nc\ntwo.ris\na\nnew.ris\n\n{answers}\n").as_bytes(),
+        );
+        Command::new(env!("CARGO_BIN_EXE_dedup"))
+            .current_dir(&inputs.0)
+            .arg("start")
+            .stdin(fs::File::open(inputs.0.join("answers.txt")).unwrap())
+            .output()
+            .unwrap()
+    };
+    assert_failed_before_report(guide("yes"));
+    assert!(guide("update\n:cancel").status.success());
+    assert!(!inputs.0.join("Spring review").exists());
+    let result = guide("update\nSpring review\n:inspect c:1,b:1\nscreen\nwrite");
+    assert!(result.status.success(), "{:?}", result.stderr);
+    assert!(String::from_utf8_lossy(&result.stdout).contains("[c:1] duplicate-of=b:1"));
+    let receipt = fs::read_to_string(inputs.0.join("Spring review/carry-forward.tsv")).unwrap();
+    assert!(receipt.contains("c:1\tduplicate-of=b:1\tcarried"));
+    assert!(
+        fs::read_to_string(inputs.0.join("screen/mapping.tsv"))
+            .unwrap()
+            .contains("retained=2;suppressed=1")
+    );
+    assert_eq!(
+        fs::read(inputs.0.join("winter.tsv")).unwrap(),
+        winter.as_bytes()
+    );
+}
+
+#[test]
+fn conflicted_draft_can_be_inspected_but_cannot_be_exported() {
+    let inputs = Inputs::new("reopen-conflict");
+    let record = |pmid| {
+        format!(
+            "TY  - JOUR\nDO  - 10.0000/panel\nUR  - https://pubmed.ncbi.nlm.nih.gov/{pmid}/\nER  -\n"
+        )
+    };
+    inputs.write("update.ris", record(1001).as_bytes());
+    inputs.write("winter.ris", record(1002).as_bytes());
+    let sources = [
+        "--ris-source",
+        "a",
+        "update.ris",
+        "--ris-source",
+        "z",
+        "winter.ris",
+    ];
+    let run = |options: &[&str]| inputs.run(&[options, &sources].concat());
+    assert!(run(&["--init-decisions", "sheet.tsv"]).status.success());
+    let saved = fs::read_to_string(inputs.0.join("sheet.tsv"))
+        .unwrap()
+        .replace("z:1\tpending", "z:1\tkeep");
+    inputs.write(
+        "sheet.tsv",
+        saved
+            .replace("a:1\tpending", "a:1\tduplicate-of=z:1")
+            .as_bytes(),
+    );
+    let reason = "Conflicting PMID values in the set for keeper z:1 when adding copy a:1";
+    for options in [
+        &["--resume-decisions", "sheet.tsv"][..],
+        &["--pending-decisions", "sheet.tsv"],
+    ] {
+        let draft = run(options);
+        assert!(draft.status.success());
+        assert!(
+            String::from_utf8_lossy(&draft.stdout)
+                .contains(&format!("blocker\texport\tall\t{reason}"))
+        );
+    }
+    let inspected = run(&["--inspect-pair", "sheet.tsv", "a:1", "z:1"]);
+    assert!(inspected.status.success());
+    assert!(String::from_utf8_lossy(&inspected.stdout).contains("Conflicting supported PMID"));
+    let error = run(&["--export-reviewed", "sheet.tsv", "blocked"]);
+    assert!(String::from_utf8_lossy(&error.stderr).contains(reason));
+    assert_failed_before_report(error);
+    assert!(!inputs.0.join("blocked").exists());
+    inputs.write("sheet.tsv", saved.as_bytes());
+    assert!(
+        run(&["--export-reviewed", "sheet.tsv", "retained"])
+            .status
+            .success()
+    );
+    assert!(
+        fs::read_to_string(inputs.0.join("retained/mapping.tsv"))
+            .unwrap()
+            .contains("retained=2;suppressed=0")
+    );
 }

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 const MIN_WORDS: usize = 5;
 const MAX_BLOCK: usize = 4;
+const MIN_ABSTRACT_WORDS: usize = 8;
 
 fn words(title: &str) -> impl Iterator<Item = &str> {
     title
@@ -57,6 +58,7 @@ fn first_family(record: &Occurrence<'_>) -> Option<String> {
 struct Member<'a> {
     row: usize,
     record: &'a Occurrence<'a>,
+    source: &'a str,
     full_title: bool,
 }
 
@@ -83,11 +85,12 @@ struct TitleBlock<'a> {
     scopus_articles: Vec<Member<'a>>,
 }
 
-/// Direct one-based queue rows for two distinct kinds of inspection evidence.
+/// Direct one-based queue rows, separated by the evidence supporting inspection.
 #[derive(Default)]
 pub struct LocatorPairs {
     pub title_variants: Vec<[usize; 2]>,
     pub complementary_ids: Vec<[usize; 2]>,
+    pub author_initials: Vec<[usize; 2]>,
 }
 
 impl ReviewQueue<'_> {
@@ -124,6 +127,36 @@ impl ReviewQueue<'_> {
         ids.conflict().is_none() && ids.doi.key.is_some() && ids.pmid.key.is_some()
     }
 
+    fn author_initial_pair(&self, a: &Member<'_>, b: &Member<'_>) -> bool {
+        let left = &self.entries[a.row - 1];
+        let right = &self.entries[b.row - 1];
+        if !a.full_title
+            || !b.full_title
+            || left.label == right.label
+            || left.disposition == Disposition::ReviewCandidate
+            || right.disposition == Disposition::ReviewCandidate
+            || title(a.record) != title(b.record)
+            || !a.record.authors_match_by_initials(b.record)
+        {
+            return false;
+        }
+        let mut ids = ReportIdentifiers::default();
+        ids.observe(a.record);
+        ids.observe(b.record);
+        if ids.conflict().is_some() || ids.doi.unsupported || ids.pmid.unsupported {
+            return false;
+        }
+        let (Ok(left), Ok(right)) = (
+            a.record.abstract_text(a.source),
+            b.record.abstract_text(b.source),
+        ) else {
+            return false;
+        };
+        // Avoid treating short database status text as report-level corroboration.
+        let words = left.split_whitespace();
+        words.clone().nth(MIN_ABSTRACT_WORDS - 1).is_some() && words.eq(right.split_whitespace())
+    }
+
     /// Index a complete title and at most one explicit subtitle omission.
     /// A fifth paginated member withholds that key. C7 leads require one
     /// member of each kind. Never compare two omissions.
@@ -133,8 +166,13 @@ impl ReviewQueue<'_> {
             return pairs;
         }
         let mut locations = BTreeMap::new();
-        let records = self.sources.iter().flat_map(|s| &s.source.occurrences);
-        for (index, record) in records.enumerate() {
+        let records = self.sources.iter().flat_map(|s| {
+            s.source
+                .occurrences
+                .iter()
+                .map(|rec| (rec, s.source.original))
+        });
+        for (index, (record, source)) in records.enumerate() {
             if !record.usable() {
                 continue;
             }
@@ -171,6 +209,7 @@ impl ReviewQueue<'_> {
                     members.push(Member {
                         row: index + 1,
                         record,
+                        source,
                         full_title,
                     });
                 }
@@ -187,11 +226,15 @@ impl ReviewQueue<'_> {
                         .push([a.row.min(b.row), a.row.max(b.row)]);
                 }
             }
+            let block_has_no_c7 = block.scopus_articles.is_empty();
             let block = block.standard;
             if !(2..=MAX_BLOCK).contains(&block.len()) {
                 continue;
             }
             if let [a, b] = block.as_slice() {
+                if block_has_no_c7 && self.author_initial_pair(a, b) {
+                    pairs.author_initials.push([a.row, b.row]);
+                }
                 if self.complementary_id_pair(a, b) {
                     pairs.complementary_ids.push([a.row, b.row]);
                 }
@@ -222,6 +265,7 @@ impl ReviewQueue<'_> {
         }
         pairs.title_variants.sort_unstable();
         pairs.complementary_ids.sort_unstable();
+        pairs.author_initials.sort_unstable();
         pairs
     }
 }

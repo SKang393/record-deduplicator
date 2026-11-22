@@ -228,3 +228,67 @@ fn large_original_field_counts_still_accumulate_across_sources() {
         QueueError::Input(InputError::ReviewFieldLimit)
     );
 }
+
+#[test]
+fn author_initial_leads_need_an_uncrowded_full_citation_and_the_whole_abstract() {
+    let primary = "TY  - JOUR\r\nTI  - Recording bright bands on woven surfaces\r\nAU  - Vell, Iona May\r\nAU  - Clove, Tavi\r\nPY  - 2021\r\nJO  - Loom Methods\r\nVL  - 7\r\nSP  - 18-25\r\nAB  - We compared the bands on both sides\r\n      after the final rotation.\r\nER  -\r\n";
+    let alias = primary
+        .replace("Vell, Iona May", "Vell, I.M.")
+        .replace("Clove, Tavi", "Clove, T.")
+        .replace("AB  -", "N2  -")
+        .replace("\r\n      ", " ")
+        .replace("\r\n", "\n");
+    let leads = |a: &str, b: &str| {
+        review_sources(&[("z", b), ("a", a)])
+            .unwrap()
+            .locator_pairs()
+            .author_initials
+    };
+    assert_eq!(leads(primary, &alias), [[1, 2]]);
+    assert_eq!(leads(&alias, primary), [[1, 2]]);
+    let extra = |s: &str, fields: &str| s.replace("ER  -", &format!("{fields}\nER  -"));
+    assert_eq!(
+        leads(
+            &extra(primary, "DO  - 10.0000/loom"),
+            &extra(&alias, "UR  - https://pubmed.ncbi.nlm.nih.gov/123/")
+        ),
+        [[1, 2]]
+    );
+    for altered in [
+        alias.replace("final rotation", "first rotation"),
+        alias.replace("both sides", "both Sides"),
+        alias.replace("I.M.", "I.A."),
+        alias.replace("I.M.", "Ivan May"),
+        alias.replace("I.M.", "I."),
+        alias.replace("Clove, T.", "Vell, T."),
+        alias.replace("AU  - Clove, T.\n", ""),
+        alias.replace("18-25", "18"),
+        alias.replace("woven surfaces", "woven surfaces: a protocol"),
+        extra(&alias, "AB  - A second abstract"),
+        extra(&alias, "DO  - invalid"),
+        extra(&alias, "DO  - 10.0000/left\nDO  - 10.0000/right"),
+        format!("{alias}{alias}"),
+    ] {
+        assert!(leads(primary, &altered).is_empty(), "{altered}");
+    }
+    let left = extra(primary, "DO  - 10.0000/method");
+    for doi in ["10.0000/method", "10.0000/outcome"] {
+        assert!(leads(&left, &extra(&alias, &format!("DO  - {doi}"))).is_empty());
+    }
+    let summary = "We compared the bands on both sides";
+    assert!(
+        leads(
+            &primary.replace(summary, "Readings"),
+            &alias.replace(summary, "Readings")
+        )
+        .is_empty()
+    );
+    let same = format!("{primary}{alias}");
+    assert!(
+        review_sources(&[("one", &same)])
+            .unwrap()
+            .locator_pairs()
+            .author_initials
+            .is_empty()
+    );
+}

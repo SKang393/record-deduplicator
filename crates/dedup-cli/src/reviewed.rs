@@ -18,6 +18,7 @@ use super::decisions::Decision;
 pub(super) struct PreparedExport {
     ris: String,
     asreview: Option<String>,
+    identifier_warnings: String,
     mapping: String,
     reconciliation: String,
     pub retained: usize,
@@ -35,7 +36,7 @@ fn append_record(output: &mut String, raw: &str) {
 
 // ASReview selects title and abstract columns across the dataset. Use one
 // spelling per field in its companion RIS while preserving each record's values.
-fn asreview_record(raw: &str, rec: &Occurrence<'_>) -> Result<String, &'static str> {
+pub(super) fn asreview_record(raw: &str, rec: &Occurrence<'_>) -> Result<String, &'static str> {
     let mut result = String::with_capacity(raw.len());
     let mut copied = 0;
     let mut title_seen = false;
@@ -72,20 +73,111 @@ fn asreview_record(raw: &str, rec: &Occurrence<'_>) -> Result<String, &'static s
     Ok(result)
 }
 
+// Keep every DO and UR field in source order, including continuations and terminators.
+fn append_identifier_warning(
+    table: &mut String,
+    label: &str,
+    ordinal: usize,
+    output: usize,
+    source: &str,
+    record: &Occurrence<'_>,
+) {
+    if table.is_empty() {
+        table.push_str("output\toccurrence\tfield_start\tfield_end\toriginal_field\n");
+    }
+    for field in record
+        .fields
+        .iter()
+        .filter(|f| matches!(f.tag, "DO" | "UR"))
+    {
+        write!(
+            table,
+            "{output}\t{label}:{ordinal}\t{}\t{}\t",
+            field.bytes.start, field.bytes.end
+        )
+        .unwrap();
+        escape_field(table, &source[field.bytes.clone()]);
+        table.push('\n');
+    }
+}
+
+pub(super) fn escape_field(table: &mut String, value: &str) {
+    for ch in value.chars() {
+        match ch {
+            '\\' => table.push_str("\\\\"),
+            '\t' => table.push_str("\\t"),
+            '\r' => table.push_str("\\r"),
+            '\n' => table.push_str("\\n"),
+            other if other.is_control() => write!(table, "{}", other.escape_unicode()).unwrap(),
+            other => table.push(other),
+        }
+    }
+}
+
+pub(super) fn check_duplicate_sets(
+    queue: &ReviewQueue<'_>,
+    decisions: &[Decision],
+) -> Result<(), String> {
+    let mut proposed_sets: BTreeMap<_, _> = decisions
+        .iter()
+        .filter_map(Decision::target)
+        .map(|target| (target, ReportIdentifiers::default()))
+        .collect();
+    if proposed_sets.is_empty() {
+        return Ok(());
+    }
+    let members = queue
+        .sources
+        .iter()
+        .flat_map(|source| &source.source.occurrences)
+        .zip(decisions)
+        .enumerate();
+    // A later keeper must be observed before its copies, so a copy/keeper
+    // conflict points to the copy even when the new export sorts first.
+    let keepers = members
+        .clone()
+        .filter(|(_, (_, decision))| matches!(decision, Decision::Keep(_)));
+    let copies = members.filter(|(_, (_, decision))| decision.target().is_some());
+    for (index, (rec, decision)) in keepers.chain(copies) {
+        let representative = decision.target().unwrap_or(index);
+        // A pending or separately kept report may legitimately share this set's DOI.
+        if let Some(ids) = proposed_sets.get_mut(&representative) {
+            ids.observe(rec);
+            if let Some(conflict) = ids.conflict() {
+                let kind = match conflict {
+                    Identifier::Doi => "DOI",
+                    Identifier::Pmid => "PMID",
+                };
+                let entry = &queue.entries[index];
+                let target = &queue.entries[representative];
+                if index == representative {
+                    return Err(format!(
+                        "Conflicting {kind} values within keeper {}:{}. Return its proposed copies to pending and inspect the original fields.",
+                        target.label, target.ordinal
+                    ));
+                }
+                return Err(format!(
+                    "Conflicting {kind} values in the set for keeper {}:{} when adding copy {}:{}. Inspect the set and return any unverified copy to pending.",
+                    target.label, target.ordinal, entry.label, entry.ordinal
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(
     queue: &ReviewQueue<'_>,
     manifest: &[String],
     decisions: &[Decision],
     include_asreview: bool,
 ) -> Result<PreparedExport, String> {
+    check_duplicate_sets(queue, decisions)?;
     // A removed occurrence may name a keep target later in the queue.
     let mut retained = 0;
     let mut output_ordinals = Vec::with_capacity(decisions.len());
-    let mut proposed_sets = BTreeMap::<usize, ReportIdentifiers>::new();
     for decision in decisions {
-        if let Some(target) = decision.target() {
-            proposed_sets.entry(target).or_default();
-        } else {
+        if decision.target().is_none() {
             retained += 1;
         }
         output_ordinals.push(retained);
@@ -108,6 +200,7 @@ pub(super) fn prepare(
     .unwrap();
 
     let mut ris = String::new();
+    let mut identifier_warnings = String::new();
     let mut asreview = include_asreview.then(String::new);
     let records = queue.sources.iter().flat_map(|named| {
         named
@@ -130,6 +223,16 @@ pub(super) fn prepare(
             None => {
                 let raw = &original[rec.bytes.clone()];
                 append_record(&mut ris, raw);
+                if rec.has_competing_identifier_fields() {
+                    append_identifier_warning(
+                        &mut identifier_warnings,
+                        entry.label,
+                        entry.ordinal,
+                        output_ordinals[index],
+                        original,
+                        rec,
+                    );
+                }
                 if let Some(copy) = &mut asreview {
                     let record = asreview_record(raw, rec).map_err(|field| format!(
                         "Cannot prepare asreview.ris. Retained occurrence {}:{} has multiple {field} fields. Use the ordinary reviewed export to preserve all values.",
@@ -140,21 +243,6 @@ pub(super) fn prepare(
                 index
             }
         };
-        // A pending or separately kept report may legitimately share this set's DOI.
-        if let Some(ids) = proposed_sets.get_mut(&representative) {
-            ids.observe(rec);
-            if let Some(conflict) = ids.conflict() {
-                let kind = match conflict {
-                    Identifier::Doi => "DOI",
-                    Identifier::Pmid => "PMID",
-                };
-                let target = &queue.entries[representative];
-                return Err(format!(
-                    "Conflicting {kind} values in the proposed duplicates for {}:{} at {}:{}. Review the decisions for this set.",
-                    target.label, target.ordinal, entry.label, entry.ordinal
-                ));
-            }
-        }
         writeln!(
             mapping,
             "map\t{}\t{}:{}\tbytes={}..{};output={}",
@@ -186,6 +274,7 @@ pub(super) fn prepare(
     Ok(PreparedExport {
         ris,
         asreview,
+        identifier_warnings,
         mapping,
         reconciliation,
         retained,
@@ -276,42 +365,62 @@ pub(super) fn require_new_destination(directory: &Path) -> io::Result<()> {
     }
 }
 
+pub(super) fn stage_directory(directory: &Path) -> io::Result<tempfile::TempDir> {
+    require_new_destination(directory)?;
+    let parent = directory
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    tempfile::Builder::new()
+        .prefix(".dedup-export-")
+        .tempdir_in(parent)
+}
+
+pub(super) fn write_file(path: &Path, contents: &str) -> io::Result<()> {
+    let mut file = File::create_new(path)?;
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()
+}
+
 impl PreparedExport {
     pub(super) fn publish(self, directory: &Path) -> Result<(), String> {
-        self.publish_if(directory, || Ok(true)).map(|_| ())
+        self.publish_if(directory, |_| Ok(true)).map(|_| ())
     }
 
     pub(super) fn publish_if(
         self,
         directory: &Path,
-        still_current: impl FnOnce() -> Result<bool, String>,
+        still_current: impl FnOnce(&Path) -> Result<bool, String>,
     ) -> Result<bool, String> {
         let write_error = |e| format!("Cannot create reviewed export: {e}");
+        let warn = !self.identifier_warnings.is_empty();
         let staging = self.stage(directory).map_err(write_error)?;
-        if !still_current()? {
+        if !still_current(staging.path())? {
             return Ok(false);
         }
         // Publish all files together. An existing or concurrently created destination wins.
         renamore::rename_exclusive(staging.path(), directory).map_err(write_error)?;
         let _ = staging.keep();
+        if warn {
+            eprintln!(
+                "An importer may drop or display only one identifier. Before using the imported records, inspect {}.",
+                directory.join("identifier-warnings.tsv").display()
+            );
+        }
         Ok(true)
     }
 
     fn stage(self, directory: &Path) -> io::Result<tempfile::TempDir> {
-        require_new_destination(directory)?;
-        let parent = directory
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let staging = tempfile::Builder::new()
-            .prefix(".dedup-export-")
-            .tempdir_in(parent)?;
+        let staging = stage_directory(directory)?;
         self.write_files(staging.path())?;
         Ok(staging)
     }
 
-    fn write_files(self, staging: &Path) -> io::Result<()> {
+    pub(super) fn into_files(self) -> Vec<(&'static str, String)> {
         let mut files = Vec::new();
+        if !self.identifier_warnings.is_empty() {
+            files.push(("identifier-warnings.tsv", self.identifier_warnings));
+        }
         if let Some(copy) = self.asreview {
             let receipt = format!(
                 "{:x} *reviewed.ris\n{:x} *asreview.ris\n",
@@ -327,12 +436,16 @@ impl PreparedExport {
             // pair while the reconciliation is still missing or incomplete.
             ("mapping.tsv", self.mapping),
         ]);
+        files
+    }
+
+    fn write_files(self, staging: &Path) -> io::Result<()> {
+        let files = self.into_files();
+        let receipt = super::bundle::receipt(&files);
         for (name, contents) in files {
-            let mut file = File::create_new(staging.join(name))?;
-            file.write_all(contents.as_bytes())?;
-            file.sync_all()?;
+            write_file(&staging.join(name), &contents)?;
         }
-        Ok(())
+        write_file(&staging.join(super::bundle::RECEIPT), &receipt)
     }
 }
 
@@ -348,6 +461,7 @@ mod tests {
         let export = PreparedExport {
             ris: "TY  - JOUR\nER  -\n".into(),
             asreview: None,
+            identifier_warnings: String::new(),
             mapping: "mapping\n".into(),
             reconciliation: "counts\n".into(),
             retained: 1,
@@ -355,7 +469,7 @@ mod tests {
             pending: 0,
         };
         let published = export
-            .publish_if(&destination, || {
+            .publish_if(&destination, |_| {
                 assert!(!destination.exists());
                 let staging = fs::read_dir(parent.path())
                     .unwrap()
@@ -388,6 +502,7 @@ mod tests {
         let export = PreparedExport {
             ris: "TY  - JOUR\nER  -\n".into(),
             asreview: None,
+            identifier_warnings: String::new(),
             mapping: String::new(),
             reconciliation: String::new(),
             retained: 1,

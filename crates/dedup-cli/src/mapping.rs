@@ -11,7 +11,7 @@ pub(super) const INVALID: &str = "Invalid reviewed export mapping.";
 pub(super) const RATIONALE_SCHEMA: &str = "schema\texport\t2\treviewed-ris";
 
 // Each exported occurrence fits within 1 KiB including a possible rationale row.
-const MAX_MAPPING_BYTES: usize = (MAX_RECORDS + ris::MAX_SOURCES + 4) * 1024;
+pub(super) const MAX_MAPPING_BYTES: usize = (MAX_RECORDS + ris::MAX_SOURCES + 4) * 1024;
 
 pub(super) fn read(mapping: &Path) -> Result<String, String> {
     let mut text = String::new();
@@ -20,6 +20,11 @@ pub(super) fn read(mapping: &Path) -> Result<String, String> {
         .take(MAX_MAPPING_BYTES as u64 + 1)
         .read_to_string(&mut text)
         .map_err(|_| "Cannot read UTF-8 mapping.tsv.")?;
+    check_header(&text)?;
+    Ok(text)
+}
+
+pub(super) fn check_header(text: &str) -> Result<(), String> {
     let mut header = text.lines();
     if text.len() > MAX_MAPPING_BYTES
         || header.next() != Some("type\tsignal\trows\tdetail")
@@ -30,10 +35,10 @@ pub(super) fn read(mapping: &Path) -> Result<String, String> {
     {
         return Err(INVALID.into());
     }
-    Ok(text)
+    Ok(())
 }
 
-fn output_fingerprint(mapping: &str) -> Result<(u64, &str), &'static str> {
+pub(super) fn output_fingerprint(mapping: &str) -> Result<(u64, &str), &'static str> {
     let mut outputs = mapping
         .lines()
         .filter(|line| line.split('\t').next() == Some("output"));
@@ -85,6 +90,9 @@ pub(super) fn verify_output(
         }
         None => ("", String::new()),
     };
+    eprintln!(
+        "This check covers the named files. Use verify-export --bundle FOLDER to check the transferred bundle and identifier warnings."
+    );
     writeln!(
         io::stdout().lock(),
         "result\tmapping_path\tmapping_sha256\treviewed_ris_path\treviewed_ris_bytes\treviewed_ris_sha256{extra_columns}\nmatched_output_fingerprint\t{mapping:?}\t{:x}\t{reviewed_ris:?}\t{length}\t{digest}{extra_values}",

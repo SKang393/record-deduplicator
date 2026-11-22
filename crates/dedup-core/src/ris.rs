@@ -74,6 +74,25 @@ impl Occurrence<'_> {
         self.has_type && self.has_end && self.malformed_lines == 0
     }
 
+    /// A scalar DOI or URL field in a downstream importer may discard evidence.
+    /// Repeated spellings also qualify. This checks field shape, not report identity.
+    pub fn has_competing_identifier_fields(&self) -> bool {
+        let mut dois = 0;
+        let mut urls = 0;
+        let mut identifier_url = false;
+        for field in &self.fields {
+            let id = projected(field);
+            if matches!(id, Some(Projected::Doi(_))) {
+                dois += 1;
+            }
+            if field.tag == "UR" {
+                urls += 1;
+                identifier_url |= id.is_some();
+            }
+        }
+        dois > 1 || (urls > 1 && identifier_url)
+    }
+
     /// Non-identifier metadata remains in the source, even when not interpreted.
     pub fn unmapped_fields(&self) -> usize {
         self.fields
@@ -128,6 +147,29 @@ fn parse_source<'a>(
         return Err(error);
     }
     counts.bytes += input.len();
+    parse_records(input, counts, limits)
+}
+
+/// LF-normalized reviewed output may gain one final newline per original file.
+pub const MAX_REVIEWED_BYTES: usize = MAX_REVIEW_BYTES + MAX_SOURCES;
+
+/// Parse an exported LF-normalized RIS under the aggregate field and record limits.
+pub fn parse_reviewed(input: &str) -> Result<Source<'_>, InputError> {
+    if input.len() > MAX_REVIEWED_BYTES {
+        return Err(InputError::ReviewByteLimit);
+    }
+    parse_records(
+        input,
+        &mut ParseCounts::default(),
+        SourceLimits::LargeOriginals,
+    )
+}
+
+fn parse_records<'a>(
+    input: &'a str,
+    counts: &mut ParseCounts,
+    limits: SourceLimits,
+) -> Result<Source<'a>, InputError> {
     let source_field_limit = counts.fields + MAX_FIELDS;
     let mut records = Vec::new();
     let mut current: Option<Occurrence<'_>> = None;

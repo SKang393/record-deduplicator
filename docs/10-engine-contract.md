@@ -24,6 +24,11 @@ removals plus explicit metadata removals plus retained occurrences. Three copies
 assigned to one keeper count as three removals. Retained occurrences can still
 include unresolved copies as well as distinct reports.
 
+Use `dedup verify-export --bundle` for a transferred folder. Its receipt
+identifies the product files. A trusted prior digest can identify the intended
+receipt. Replaying with the saved sheet and named originals verifies exact
+source evidence. See [transfer verification](../README.md#verify-a-transferred-review-folder).
+
 Supply the reviewed RIS, mapping and reconciliation to `dedup verify-export` to
 check their agreement. The check uses the supplied mapping as its reference.
 Trust in the mapping's origin must come from the review's own audit trail.

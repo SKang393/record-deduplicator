@@ -97,28 +97,38 @@ pub(super) fn create(
     manifest: &[String],
     metadata: bool,
 ) -> Result<usize, String> {
-    let version = if metadata { METADATA_VERSION } else { VERSION };
-    let mut sheet = format!("{version}\n");
-    for identity in manifest {
-        writeln!(sheet, "{identity}").unwrap();
-    }
-    let hints = if metadata {
-        queue.metadata_hints()
-    } else {
-        Vec::new()
-    };
-    let mut pending_rows = 0;
-    for (_, key) in candidates(queue, &metadata_groups(queue, &hints)) {
-        writeln!(sheet, "{key}\tpending").unwrap();
-        pending_rows += 1;
-    }
-    writeln!(sheet, "{END}").unwrap();
+    let hints = metadata.then(|| queue.metadata_hints());
+    let (sheet, count) = format_sheet(queue, manifest, hints.as_deref(), |_| "pending".into());
     let mut file =
         File::create_new(path).map_err(|e| format!("Cannot create a new decision sheet: {e}"))?;
     file.write_all(sheet.as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(|e| format!("Cannot finish decision sheet: {e}"))?;
-    Ok(pending_rows)
+    Ok(count)
+}
+
+pub(super) fn format_sheet(
+    queue: &ReviewQueue<'_>,
+    manifest: &[String],
+    hints: Option<&[MetadataHint]>,
+    mut choice: impl FnMut(usize) -> String,
+) -> (String, usize) {
+    let version = if hints.is_some() {
+        METADATA_VERSION
+    } else {
+        VERSION
+    };
+    let mut sheet = format!("{version}\n");
+    for identity in manifest {
+        writeln!(sheet, "{identity}").unwrap();
+    }
+    let mut count = 0;
+    for (index, key) in candidates(queue, &metadata_groups(queue, hints.unwrap_or_default())) {
+        writeln!(sheet, "{key}\t{}", choice(index)).unwrap();
+        count += 1;
+    }
+    writeln!(sheet, "{END}").unwrap();
+    (sheet, count)
 }
 
 pub(super) struct ResumedSheet {
