@@ -258,7 +258,8 @@ pub(super) fn run(limits: ris::SourceLimits) -> Result<(), String> {
     for (label, path) in sources {
         args.extend(["--ris-source".into(), label.into(), path.into()]);
     }
-    if existing && answer.eq_ignore_ascii_case("compare") {
+    if existing && (answer.eq_ignore_ascii_case("compare") || answer.eq_ignore_ascii_case("audit"))
+    {
         let Some(second) = ask_path(
             &mut input,
             "Second first-pass decision sheet (press Enter to cancel):",
@@ -269,10 +270,32 @@ pub(super) fn run(limits: ris::SourceLimits) -> Result<(), String> {
         if second.is_empty() {
             return Ok(());
         }
+        let (final_sheet, bundle_dir);
+        let view = if answer.eq_ignore_ascii_case("audit") {
+            let Some(last) = ask_path(&mut input, "Final decision sheet (press Enter to cancel):")?
+                .filter(|s| !s.is_empty())
+            else {
+                return Ok(());
+            };
+            let Some(dir) = ask_path(
+                &mut input,
+                "Reviewed bundle folder for a current snapshot (press Enter to cancel):",
+            )?
+            .filter(|s| !s.is_empty()) else {
+                return Ok(());
+            };
+            (final_sheet, bundle_dir) = (last, dir);
+            super::compare::View::Audit(super::audit::Request::snapshot(
+                final_sheet.as_ref(),
+                bundle_dir.as_ref(),
+            ))
+        } else {
+            super::compare::View::FirstPass(Some(&mut input))
+        };
         return sources::run_action(
             Action::Compare {
                 paths: [sheet.as_ref(), second.as_ref()],
-                guide: Some(&mut input),
+                view,
             },
             &args,
             limits,

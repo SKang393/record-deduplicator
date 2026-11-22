@@ -2281,3 +2281,99 @@ fn independent_passes_refuse_unsafe_report_removal_on_either_side() {
         assert_failed_before_report(result);
     }
 }
+
+#[test]
+fn adjudication_audit_binds_sheet_bytes_and_replays_the_existing_bundle() {
+    use sha2::{Digest, Sha256};
+    let inputs = Inputs::new("adjudication-audit");
+    let record = "TY  - JOUR\nTI  - Amber glaze\nDO  - 10.0000/glaze\nER  -\n";
+    inputs.write("records.ris", record.repeat(4).as_bytes());
+    let sources = ["--ris-source", "a", "records.ris"];
+    assert!(
+        inputs
+            .run(&[&["--init-decisions", "blank.tsv"][..], &sources].concat())
+            .status
+            .success()
+    );
+    let blank = fs::read_to_string(inputs.0.join("blank.tsv")).unwrap();
+    let first = blank
+        .replace("a:1\tpending", "a:1\tkeep")
+        .replace("a:2\tpending", "a:2\tduplicate-of=a:1")
+        .replace("a:4\tpending", "a:4\tduplicate-of=a:1");
+    let second = blank
+        .replace("a:2\tpending", "a:2\tkeep")
+        .replace("a:1\tpending", "a:1\tduplicate-of=a:2")
+        .replace("a:4\tpending", "a:4\tduplicate-of=a:2");
+    inputs.write("first.tsv", first.as_bytes());
+    inputs.write("second.tsv", second.as_bytes());
+    let final_text = second
+        .replace("a:2\tkeep", "a:2\tkeep-with-reason\tComplete abstract.")
+        .replace("a:4\tduplicate-of=a:2", "a:4\tkeep");
+    inputs.write("choices.tsv", final_text.as_bytes());
+    assert!(inputs.export("reviewed", &sources).status.success());
+    let hashes = [
+        "first.tsv",
+        "second.tsv",
+        "choices.tsv",
+        "reviewed/bundle.sha256",
+    ]
+    .map(|p| format!("{:x}", Sha256::digest(fs::read(inputs.0.join(p)).unwrap())));
+    let pins = [
+        "--expect-sha256",
+        &hashes[0],
+        &hashes[1],
+        &hashes[2],
+        &hashes[3],
+    ];
+    let audit = |opts: &[&str]| {
+        inputs.run(
+            &[
+                &[
+                    "--audit-adjudication",
+                    "first.tsv",
+                    "second.tsv",
+                    "choices.tsv",
+                    "reviewed",
+                ][..],
+                opts,
+                &sources,
+            ]
+            .concat(),
+        )
+    };
+    for (opts, basis) in [
+        (&pins[..], "matched-supplied-pins"),
+        (&[][..], "current-snapshot-only"),
+    ] {
+        let r = audit(opts);
+        assert!(r.status.success(), "{:?}", r.stderr);
+        let out = String::from_utf8(r.stdout).unwrap();
+        assert!(out.starts_with(&format!("audit_basis\t{basis}\n")));
+        let lines: Vec<_> = out.lines().filter(|l| l.starts_with("a:")).collect();
+        assert_eq!(lines.len(), 4);
+        assert!(
+            lines[0].contains("\tdifferent-keeper\t")
+                && lines[0].ends_with("\tduplicate-of=a:2\t\tsecond")
+        );
+        assert!(lines[1].ends_with("\tkeep\tComplete abstract.\tneither"));
+        assert!(lines[2].ends_with("\tpending\t\tpending"));
+        assert!(lines[3].ends_with("\tkeep\t\tneither"));
+    }
+    // Changing line endings preserves every parsed choice and the reproduced bundle.
+    for (file, text) in [
+        ("first.tsv", &first),
+        ("second.tsv", &second),
+        ("choices.tsv", &final_text),
+    ] {
+        inputs.write(file, text.replace('\n', "\r\n").as_bytes());
+        assert_failed_before_report(audit(&pins));
+        assert!(audit(&[]).status.success());
+        inputs.write(file, text.as_bytes());
+    }
+    let invalid_pin = "0".repeat(64);
+    assert_failed_before_report(audit(&[pins[0], pins[1], pins[2], pins[3], &invalid_pin]));
+    assert_failed_before_report(audit(&pins[..3]));
+    inputs.write("reviewed/reviewed.ris", record.as_bytes());
+    assert_failed_before_report(audit(&pins));
+    assert_failed_before_report(audit(&[]));
+}

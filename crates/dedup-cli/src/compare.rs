@@ -70,6 +70,11 @@ fn comparison(first: &Decision, second: &Decision, different_keeper: bool) -> &'
     }
 }
 
+pub(super) enum View<'a> {
+    FirstPass(Option<&'a mut dyn BufRead>),
+    Audit(super::audit::Request<'a>),
+}
+
 fn report(
     out: &mut impl Write,
     queue: &ReviewQueue<'_>,
@@ -77,7 +82,11 @@ fn report(
     first: &ResumedSheet,
     second: &ResumedSheet,
     digests: &[String; 2],
+    audit: Option<&super::audit::Verified>,
 ) -> io::Result<()> {
+    if let Some(audit) = audit {
+        audit.write_header(out)?;
+    }
     writeln!(
         out,
         "first_sheet_sha256\t{}\nsecond_sheet_sha256\t{}",
@@ -92,16 +101,20 @@ fn report(
     for source in manifest {
         writeln!(out, "{source}")?;
     }
-    writeln!(
+    write!(
         out,
         "occurrence\toriginal_bytes\tcomparison\tfirst_action\tfirst_reason\tsecond_action\tsecond_reason"
     )?;
+    if audit.is_some() {
+        write!(out, "\tfinal_action\tfinal_reason\tfinal_record_matches")?;
+    }
+    writeln!(out)?;
     let different = different_keepers(&first.decisions, &second.decisions);
     let records = queue.sources.iter().flat_map(|s| &s.source.occurrences);
     for (i, (entry, record)) in queue.entries.iter().zip(records).enumerate() {
         let left = &first.decisions[i];
         let right = &second.decisions[i];
-        writeln!(
+        write!(
             out,
             "{}:{}\t{}..{}\t{}\t{}\t{}\t{}\t{}",
             entry.label,
@@ -114,6 +127,10 @@ fn report(
             right.label(queue),
             right.mapping_rationale().map_or("", |(_, r)| r)
         )?;
+        if let Some(audit) = audit {
+            audit.write_choice(out, queue, i, left, right)?;
+        }
+        writeln!(out)?;
     }
     out.flush()
 }
@@ -123,7 +140,7 @@ pub(super) fn run(
     queue: &ReviewQueue<'_>,
     manifest: &[String],
     recheck_sources: impl Fn() -> Result<(), String>,
-    guide: Option<&mut dyn BufRead>,
+    view: View<'_>,
 ) -> Result<(), String> {
     let canonical = |path: &OsStr| {
         Path::new(path)
@@ -152,9 +169,22 @@ pub(super) fn run(
         }
         Ok(())
     };
-    recheck()?;
     let digests =
         [&first_text, &second_text].map(|s| format!("{:x}", Sha256::digest(s.as_bytes())));
+    let (audit, guide) = match view {
+        View::FirstPass(guide) => (None, guide),
+        View::Audit(request) => (
+            Some(request.verify(
+                paths,
+                &digests,
+                queue,
+                manifest,
+                first.metadata_hints.is_some(),
+            )?),
+            None,
+        ),
+    };
+    recheck()?;
     report(
         &mut io::BufWriter::new(io::stdout().lock()),
         queue,
@@ -162,6 +192,7 @@ pub(super) fn run(
         &first,
         &second,
         &digests,
+        audit.as_ref(),
     )
     .map_err(|e| format!("Cannot write comparison: {e}"))?;
     if let Some(input) = guide {

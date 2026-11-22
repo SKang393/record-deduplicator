@@ -594,6 +594,34 @@ written reason. Pending and outside-scope occurrences have separate statuses.
 To adjudicate, create a separate sheet through the usual review, record the
 chosen decisions there, then reopen and export that sheet.
 
+### Audit a completed adjudication
+
+Use the two first-pass sheets, the separately saved final sheet, the existing
+reviewed bundle folder and the same named RIS originals. The audit reproduces
+the bundle from the final decisions and compares its members with the files on
+disk before printing any rows.
+
+```sh
+dedup review-ids --audit-adjudication first.tsv second.tsv final.tsv reviewed --ris-source catalog catalog.ris --ris-source index index.ris
+```
+
+This prints a **current snapshot only**. To check exact files against an earlier
+record, add `--expect-sha256 FIRST SECOND FINAL RECEIPT` just before the first
+`--ris-source`. Supply four independently recorded 64-digit SHA-256 values in
+that order. The last value is the digest of `bundle.sha256`. Each validated
+sheet binds its review mode and the labels and hashes of its original sources.
+A successful pin check identifies the bytes supplied. Authorship and the time
+a decision was made are outside the audit.
+
+Each row retains the first-pass comparison, source ordinal and original byte
+span. The final columns give the recorded action (including any keeper), the
+verbatim final reason if present, and the pass whose complete entry matches
+(`first`, `second`, `both` or `neither`). A different written reason counts as a
+different entry. Unresolved and ineligible rows read `pending` and `outside-scope`.
+For a guided snapshot, open the first sheet and originals in `dedup start`,
+type `audit` at confirmation, then select the second sheet, final sheet and
+bundle. Press Enter at any of those three prompts to cancel.
+
 ### Return to pending decisions
 
 Reopen your saved sheet with the same named exports. This command uses the

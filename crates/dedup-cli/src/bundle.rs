@@ -198,6 +198,23 @@ impl<'a> Request<'a> {
         manifest: &[String],
         decisions: &[Decision],
     ) -> Result<(), String> {
+        let computed = self.reproduced_receipt(queue, manifest, decisions)?;
+        let status = if self.supplied.is_some() {
+            "bundle_reproduced_from_originals_and_sheet"
+        } else {
+            "legacy_payload_reproduced_without_receipt"
+        };
+        self.report(status, &computed);
+        Ok(())
+    }
+
+    /// Rebuild and compare all bundle members without printing a verification report.
+    pub(super) fn reproduced_receipt(
+        &self,
+        queue: &ReviewQueue<'_>,
+        manifest: &[String],
+        decisions: &[Decision],
+    ) -> Result<String, String> {
         let companion = self.require_companion
             || exists(self.dir, "asreview.ris")?
             || exists(self.dir, "asreview.sha256")?;
@@ -232,13 +249,7 @@ impl<'a> Request<'a> {
                 }
             }
         }
-        let status = if self.supplied.is_some() {
-            "bundle_reproduced_from_originals_and_sheet"
-        } else {
-            "legacy_payload_reproduced_without_receipt"
-        };
-        self.report(status, &computed);
-        Ok(())
+        Ok(computed)
     }
 }
 

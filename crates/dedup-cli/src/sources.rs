@@ -66,7 +66,7 @@ pub(super) enum Action<'a> {
     },
     Compare {
         paths: [&'a OsStr; 2],
-        guide: Option<&'a mut dyn BufRead>,
+        view: super::compare::View<'a>,
     },
     Resume(&'a OsStr),
     Pending(&'a OsStr, PendingMode<'a>),
@@ -125,10 +125,20 @@ pub(super) fn run(args: &[OsString], limits: ris::SourceLimits) -> Result<(), St
         [flag, first, second, rest @ ..] if flag == "--compare-decisions" => (
             Action::Compare {
                 paths: [first, second],
-                guide: None,
+                view: super::compare::View::FirstPass(None),
             },
             rest,
         ),
+        [flag, first, second, last, dir, rest @ ..] if flag == "--audit-adjudication" => {
+            let (audit, sources) = super::audit::Request::parse(last, dir.as_ref(), rest)?;
+            (
+                Action::Compare {
+                    paths: [first, second],
+                    view: super::compare::View::Audit(audit),
+                },
+                sources,
+            )
+        }
         [flag, path, rest @ ..] if flag == "--resume-decisions" => (Action::Resume(path), rest),
         [flag, current, from, earlier, rest @ ..]
             if flag == "--pending-decisions" && from == "--earlier-sheet" =>
@@ -270,8 +280,8 @@ pub(super) fn run_action(
     let mut guided_pending_rows = None;
     let sheet = match action {
         Action::Review => None,
-        Action::Compare { paths, guide } => {
-            return super::compare::run(paths, &queue, &manifest, recheck_sources, guide);
+        Action::Compare { paths, view } => {
+            return super::compare::run(paths, &queue, &manifest, recheck_sources, view);
         }
         Action::Coverage(plan) => {
             return plan.check(&queue.sources, &manifest, &labels_by_fingerprint);
