@@ -225,6 +225,7 @@ fn compare_abstracts(
 pub(super) fn pair(
     queue: &ReviewQueue<'_>,
     decisions: &[Decision],
+    second_sheet: Option<&[Decision]>,
     left: &OsStr,
     right: &OsStr,
 ) -> io::Result<()> {
@@ -323,12 +324,29 @@ pub(super) fn pair(
         let raw = &source[rec.bytes.clone()];
         let entry = &queue.entries[index];
         let status = sheet_status(&decisions[index], queue);
-        writeln!(
-            out,
-            "[{}:{}] {} (bytes {}..{})",
-            entry.label, entry.ordinal, status, rec.bytes.start, rec.bytes.end
-        )
-        .map_err(write_error)?;
+        if let Some(other) = second_sheet {
+            writeln!(
+                out,
+                "[{}:{}] (bytes {}..{})",
+                entry.label, entry.ordinal, rec.bytes.start, rec.bytes.end
+            )
+            .map_err(write_error)?;
+            for (side, choice) in [("First", &decisions[index]), ("Second", &other[index])] {
+                write!(out, "  {side} sheet: {}", sheet_status(choice, queue))
+                    .map_err(write_error)?;
+                if let Some((_, reason)) = choice.mapping_rationale() {
+                    write!(out, " ({reason})").map_err(write_error)?;
+                }
+                writeln!(out).map_err(write_error)?;
+            }
+        } else {
+            writeln!(
+                out,
+                "[{}:{}] {} (bytes {}..{})",
+                entry.label, entry.ordinal, status, rec.bytes.start, rec.bytes.end
+            )
+            .map_err(write_error)?;
+        }
         if rec.final_pagination().is_none() {
             let detail = if rec.fields.iter().any(|f| matches!(f.tag, "SP" | "EP")) {
                 "supplies pagination fields without a usable final page range or article number"

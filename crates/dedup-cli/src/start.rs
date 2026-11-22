@@ -89,6 +89,29 @@ fn ask_path_or_action(
     Ok(None)
 }
 
+pub(super) fn inspect_comparison(
+    input: &mut dyn BufRead,
+    mut inspect: impl FnMut(&str, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    while let Some(answer) = ask(
+        input,
+        "Read-only comparison. Type :inspect KEY,KEY or press Enter to finish:",
+    )? {
+        if answer.is_empty() {
+            break;
+        }
+        if let Some((a, b)) = answer
+            .strip_prefix(":inspect ")
+            .and_then(|v| v.split_once(','))
+        {
+            inspect(a.trim(), b.trim())?;
+        } else {
+            eprintln!("Enter two occurrence keys, for example :inspect catalog:1,index:2.");
+        }
+    }
+    Ok(())
+}
+
 fn ask_source_path(input: &mut dyn BufRead) -> Result<Option<String>, String> {
     while let Some(path) = ask_path(input, "Paste or type the path to this RIS export:")? {
         if Path::new(&path).is_file() {
@@ -178,7 +201,7 @@ pub(super) fn run(limits: ris::SourceLimits) -> Result<(), String> {
         Vec::new()
     };
     let confirmation = if existing {
-        "Type yes to reopen with the original inputs, or update to carry verified choices into a new folder with additional exports. Press Enter to cancel:"
+        "Type yes to reopen with the original inputs, compare for a read-only comparison with another first-pass sheet, or update to carry verified choices into a new folder with additional exports. Press Enter to cancel:"
     } else {
         "Type review to create the sheet and inspect pending groups now, or yes to create it and print the full queue. Press Enter to cancel:"
     };
@@ -234,6 +257,26 @@ pub(super) fn run(limits: ris::SourceLimits) -> Result<(), String> {
     let mut args = Vec::<OsString>::new();
     for (label, path) in sources {
         args.extend(["--ris-source".into(), label.into(), path.into()]);
+    }
+    if existing && answer.eq_ignore_ascii_case("compare") {
+        let Some(second) = ask_path(
+            &mut input,
+            "Second first-pass decision sheet (press Enter to cancel):",
+        )?
+        else {
+            return Ok(());
+        };
+        if second.is_empty() {
+            return Ok(());
+        }
+        return sources::run_action(
+            Action::Compare {
+                paths: [sheet.as_ref(), second.as_ref()],
+                guide: Some(&mut input),
+            },
+            &args,
+            limits,
+        );
     }
     if existing && answer.eq_ignore_ascii_case("update") {
         let Some(destination) = ask_path(

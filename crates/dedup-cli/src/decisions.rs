@@ -246,7 +246,61 @@ pub(super) fn parse_sheet(
     queue: &ReviewQueue<'_>,
     manifest: &[String],
 ) -> Result<ResumedSheet, String> {
+    parse_lines(sheet_lines(text), queue, manifest)
+}
+
+// Independent first passes may have been sorted separately in a spreadsheet.
+// Keep the header, sections and end marker mandatory. Bind rows by exact keys,
+// then let the regular sheet parser enforce scope, target and metadata rules.
+pub(super) fn parse_comparison_sheet(
+    text: &str,
+    queue: &ReviewQueue<'_>,
+    manifest: &[String],
+) -> Result<ResumedSheet, String> {
     let mut lines = sheet_lines(text).peekable();
+    let header = lines.next().ok_or("Empty decision sheet.")?;
+    let mut inputs = Vec::new();
+    while let Some(row) = lines.next_if(|s| s.starts_with("input\tris\t")) {
+        if inputs.len() == manifest.len() {
+            return Err("Unexpected source in decision sheet.".into());
+        }
+        inputs.push(row);
+    }
+    inputs.sort_unstable();
+    let mut rows = BTreeMap::new();
+    while let Some(line) = lines.next_if(|s| *s != END) {
+        let (key, _) = line
+            .split_once('\t')
+            .ok_or("Expected an occurrence and a decision.")?;
+        if rows.len() >= queue.entries.len() || rows.insert(key, line).is_some() {
+            return Err(format!("Unexpected or repeated occurrence {key:?}."));
+        }
+    }
+    if lines.next() != Some(END) || lines.next().is_some() {
+        return Err("Decision sheet has unexpected rows or a missing end marker.".into());
+    }
+    let mut ordered = Vec::with_capacity(rows.len());
+    for entry in &queue.entries {
+        if let Some(line) = rows.remove(format!("{}:{}", entry.label, entry.ordinal).as_str()) {
+            ordered.push(line);
+        }
+    }
+    if let Some((key, _)) = rows.first_key_value() {
+        return Err(format!("Unknown occurrence {key:?}."));
+    }
+    let canonical = std::iter::once(header)
+        .chain(inputs)
+        .chain(ordered)
+        .chain(std::iter::once(END));
+    parse_lines(canonical, queue, manifest)
+}
+
+fn parse_lines<'a>(
+    lines: impl Iterator<Item = &'a str> + Clone,
+    queue: &ReviewQueue<'_>,
+    manifest: &[String],
+) -> Result<ResumedSheet, String> {
+    let mut lines = lines.peekable();
     let metadata = match lines.next() {
         Some(VERSION) => false,
         Some(METADATA_VERSION) => true,

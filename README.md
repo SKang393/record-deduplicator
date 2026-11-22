@@ -566,6 +566,34 @@ reviewer's judgment. Use `:inspect` to read the original edition statements.
 Leave unresolved copies and distinct reports pending or mark them keep.
 Existing identifier-only sheets still open with `--resume-decisions`.
 
+### Compare two independent first passes
+
+In `dedup start`, enter the first saved sheet and its named original exports.
+Type `compare` at confirmation and enter the second sheet. Type
+`:inspect catalog:1,index:2` with two keys from the report to read the
+original records alongside both choices. Press Enter to finish. To print
+the same read-only comparison from the command line, run:
+
+```sh
+dedup review-ids --compare-decisions first.tsv second.tsv --ris-source catalog catalog.ris --ris-source index index.ris
+```
+
+Both sheets must use the same review mode, original source labels, exact
+file bytes and editable occurrences. Within the input and decision sections,
+comparison accepts reordered rows. It verifies the removal safeguards on
+each entire sheet before showing either pass. The report identifies each
+sheet by its SHA-256 and each occurrence by source, original ordinal and
+byte span. First and second refer to the files in the order supplied.
+
+Each row compares explicit decisions. `different-keeper` means both passes
+grouped exactly the same decided occurrences and chose different copies to
+keep. `keep-vs-remove` and `different-target` indicate different assignments.
+`exact-agreement` includes the recorded rationale for that occurrence.
+`same-choice-different-evidence` preserves differences in removal method or
+written reason. Pending and outside-scope occurrences have separate statuses.
+To adjudicate, create a separate sheet through the usual review, record the
+chosen decisions there, then reopen and export that sheet.
+
 ### Return to pending decisions
 
 Reopen your saved sheet with the same named exports. This command uses the

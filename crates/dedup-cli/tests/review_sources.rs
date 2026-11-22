@@ -2204,3 +2204,80 @@ fn archived_doi_removal_with_report_counterevidence_is_deferred_on_update() {
         sheet.as_bytes()
     );
 }
+
+#[test]
+fn independent_passes_bind_reordered_rows_and_distinguish_keeper_from_membership() {
+    let inputs = Inputs::new("first-pass-groups");
+    let record = "TY  - JOUR\nTI  - Dye on fired clay\nDO  - 10.0000/glaze\nER  -\n";
+    inputs.write("a.ris", record.as_bytes());
+    inputs.write("b.ris", record.repeat(2).as_bytes());
+    let sources = ["--ris-source", "b", "b.ris", "--ris-source", "a", "a.ris"];
+    assert!(
+        inputs
+            .run(&[&["--init-decisions", "blank.tsv"][..], &sources].concat())
+            .status
+            .success()
+    );
+    let template = fs::read_to_string(inputs.0.join("blank.tsv")).unwrap();
+    let (head, _) = template.split_once("a:1\tpending").unwrap();
+    let first = format!("{head}a:1\tkeep\nb:1\tduplicate-of=a:1\nb:2\tduplicate-of=a:1\nend\n");
+    let second = format!("{head}b:2\tduplicate-of=b:1\nb:1\tkeep\na:1\tduplicate-of=b:1\nend\n");
+    inputs.write("first.tsv", first.as_bytes());
+    let compare = |s: &str| {
+        inputs.write("second.tsv", s.as_bytes());
+        inputs.run(
+            &[
+                &["--compare-decisions", "first.tsv", "second.tsv"][..],
+                &sources,
+            ]
+            .concat(),
+        )
+    };
+    let r = compare(&second);
+    assert!(r.status.success(), "{:?}", r.stderr);
+    let text = String::from_utf8(r.stdout).unwrap();
+    assert_eq!(text.matches("\tdifferent-keeper\t").count(), 3);
+    let r = compare(&second.replace("b:2\tduplicate-of=b:1", "b:2\tpending"));
+    assert!(r.status.success());
+    let text = String::from_utf8(r.stdout).unwrap();
+    assert_eq!(text.matches("\tkeep-vs-remove\t").count(), 2);
+    assert_eq!(text.matches("\tpending-vs-decided\t").count(), 1);
+    assert_failed_before_report(compare(
+        &second.replace("b:2\tduplicate-of=b:1", "a:1\tkeep"),
+    ));
+    assert_failed_before_report(compare(&second.replace("b:1\tkeep", "b:1\tpending")));
+    assert_failed_before_report(compare(
+        &second.replace("dedup-ris-decisions\t1", "dedup-ris-decisions\t2"),
+    ));
+    assert_eq!(
+        fs::read(inputs.0.join("first.tsv")).unwrap(),
+        first.as_bytes()
+    );
+}
+
+#[test]
+fn independent_passes_refuse_unsafe_report_removal_on_either_side() {
+    let inputs = Inputs::new("first-pass-guard");
+    let article = "TY  - JOUR\nTI  - Glaze readings\nM3  - Article\nDO  - 10.0000/glaze\nER  -\n";
+    let protocol = article
+        .replace("TI  - Glaze readings", "TI  - Glaze protocol")
+        .replace("M3  - Article", "M3  - Protocol");
+    inputs.write("records.ris", format!("{article}{protocol}").as_bytes());
+    let sources = ["--ris-source", "a", "records.ris"];
+    assert!(
+        inputs
+            .run(&[&["--init-decisions", "safe.tsv"][..], &sources].concat())
+            .status
+            .success()
+    );
+    let safe = fs::read_to_string(inputs.0.join("safe.tsv")).unwrap();
+    let wrong = safe
+        .replace("a:1\tpending", "a:1\tkeep")
+        .replace("a:2\tpending", "a:2\tduplicate-of=a:1");
+    inputs.write("wrong.tsv", wrong.as_bytes());
+    for paths in [["safe.tsv", "wrong.tsv"], ["wrong.tsv", "safe.tsv"]] {
+        let result = inputs.run(&[&["--compare-decisions"][..], &paths, &sources].concat());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("shared DOI alone"));
+        assert_failed_before_report(result);
+    }
+}

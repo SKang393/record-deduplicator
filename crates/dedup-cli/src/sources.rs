@@ -64,6 +64,10 @@ pub(super) enum Action<'a> {
         metadata: bool,
         guided: bool,
     },
+    Compare {
+        paths: [&'a OsStr; 2],
+        guide: Option<&'a mut dyn BufRead>,
+    },
     Resume(&'a OsStr),
     Pending(&'a OsStr, PendingMode<'a>),
     Update {
@@ -115,6 +119,13 @@ pub(super) fn run(args: &[OsString], limits: ris::SourceLimits) -> Result<(), St
             Action::Update {
                 earlier,
                 directory: directory.as_ref(),
+            },
+            rest,
+        ),
+        [flag, first, second, rest @ ..] if flag == "--compare-decisions" => (
+            Action::Compare {
+                paths: [first, second],
+                guide: None,
             },
             rest,
         ),
@@ -259,6 +270,9 @@ pub(super) fn run_action(
     let mut guided_pending_rows = None;
     let sheet = match action {
         Action::Review => None,
+        Action::Compare { paths, guide } => {
+            return super::compare::run(paths, &queue, &manifest, recheck_sources, guide);
+        }
         Action::Coverage(plan) => {
             return plan.check(&queue.sources, &manifest, &labels_by_fingerprint);
         }
@@ -351,7 +365,7 @@ pub(super) fn run_action(
         }
         Action::InspectPair(path, left, right) => {
             let sheet = super::decisions::resume(path, &queue, &manifest)?;
-            return super::inspect::pair(&queue, &sheet.decisions, left, right)
+            return super::inspect::pair(&queue, &sheet.decisions, None, left, right)
                 .map_err(|e| e.to_string());
         }
         Action::Export {
@@ -443,6 +457,7 @@ pub(super) fn run_action(
                         Inspection::Pair(left, right) => match super::inspect::pair(
                             &queue,
                             &sheet.decisions,
+                            None,
                             left.as_ref(),
                             right.as_ref(),
                         ) {
